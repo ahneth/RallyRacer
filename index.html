@@ -592,7 +592,32 @@ function screenAngle(){
 var tiltStateEl=document.getElementById('tiltState');
 var tiltBtn=document.getElementById('btnTilt');
 var tiltWatchTimer=null;
-function applyTiltRaw(raw,source){
+function wrapDeg(d){ while(d>180)d-=360; while(d<-180)d+=360; return d; }
+var lastScreenAngle=screenAngle();
+function resetTiltNeutral(){
+  tilt.hasNeutral=false; tilt.neutral=0; tilt.neutralCount=0; tilt.value=0;
+}
+function applyTiltRoll(roll,source){
+  /* Every sensor source is converted to ONE physical quantity before it gets
+     here: the steering angle of the phone, measured from the direction of
+     gravity inside the phone's own screen plane —
+       roll = atan2(gravityX, -gravityY)   (degrees, -180..180)
+     Turning the phone clockwise like a steering wheel (a right turn) always
+     increases this angle by the same amount, in portrait AND in either
+     landscape, because the measurement lives in the screen plane itself.
+     The old code instead fed raw beta in landscape (beta sits near ±90 there
+     and barely moves when you steer, so the car pinned to full lock) and raw
+     gamma in portrait (which moves BACKWARDS once the phone is held tilted
+     back, so steering came out reversed) — and the orientation, motion and
+     accelerometer paths each wrote a different scale into one shared
+     "neutral", so they fought and saturated the steering. */
+  var ang=screenAngle();
+  if(ang!==lastScreenAngle){
+    /* Rotating the phone shifts the gravity baseline by ±90° — recalibrate
+       the centre from the new orientation instead of steering against the
+       old one. */
+    lastScreenAngle=ang; resetTiltNeutral();
+  }
   /* First real sensor reading proves tilt actually works — only then say ON.
      Browsers can "allow" the permission yet deliver nothing but null events
      (embedded/content:// views, non-secure copies), which used to surface as
@@ -603,29 +628,38 @@ function applyTiltRaw(raw,source){
     tiltBtn.textContent='TILT STEERING ON ✓';
     tiltStateEl.textContent='Tilt: ON — hold the phone steady for a second to set your centre, then tilt to steer.';
   }
-  tilt.raw=raw;
-  if(!tilt.hasNeutral){ tilt.neutral=raw; tilt.hasNeutral=true; }
-  var d=raw-tilt.neutral;
+  tilt.raw=roll;
+  if(!tilt.hasNeutral){
+    /* Centre = average of the first few readings, so a wobble or the tail
+       of the rotation that triggered recalibration doesn't skew it. */
+    tilt.neutralCount=(tilt.neutralCount||0)+1;
+    tilt.neutral+=(roll-tilt.neutral)/tilt.neutralCount;
+    if(tilt.neutralCount>=8) tilt.hasNeutral=true;
+    tilt.value=0;
+    return;
+  }
+  var d=wrapDeg(roll-tilt.neutral);
   tilt.value=clamp(d/22,-1,1);
   if(Math.abs(tilt.value)<0.06) tilt.value=0;
 }
 function onOrient(e){
-  if(!e||(e.gamma==null&&e.beta==null)) return;
-  var ang=screenAngle(), raw;
-  if(ang===90) raw=(e.beta||0);
-  else if(ang===-90||ang===270) raw=-(e.beta||0);
-  else raw=(e.gamma||0);
-  applyTiltRaw(raw,'orientation');
+  if(!e||e.beta==null||e.gamma==null) return;
+  /* Convert beta/gamma to the gravity direction in device axes:
+     gravity = (cos(beta)·sin(gamma), -sin(beta), …). Only x/y are needed —
+     they are the components inside the screen plane. */
+  var b=e.beta*Math.PI/180, g=e.gamma*Math.PI/180;
+  var gx=Math.cos(b)*Math.sin(g), gy=-Math.sin(b);
+  if(gx===0&&gy===0) return;
+  applyTiltRoll(Math.atan2(gx,-gy)*180/Math.PI,'orientation');
 }
 function onMotion(e){
   /* Fallback source: gravity from devicemotion works on some browsers/views
-     that never deliver deviceorientation events. Roll angle from the gravity
-     vector is fine here because applyTiltRaw calibrates a neutral centre. */
+     that never deliver deviceorientation events. Note the accelerometer
+     reports the force OPPOSITE to gravity (a resting phone reads +9.8 up),
+     so the gravity direction is (-x, -y). */
   var a=e&&e.accelerationIncludingGravity;
   if(!a||a.x==null||a.y==null) return;
-  var roll=Math.atan2(a.x,-a.y)*180/Math.PI;
-  if(screenAngle()===-90||screenAngle()===270) roll=-roll;
-  applyTiltRaw(roll,'motion');
+  applyTiltRoll(Math.atan2(-a.x,a.y)*180/Math.PI,'motion');
 }
 function startTiltListeners(){
   if(tilt.listening) return;
@@ -643,9 +677,9 @@ function startGenericSensor(){
     var acc=new Accelerometer({frequency:60});
     acc.addEventListener('reading',function(){
       if(acc.x==null||acc.y==null) return;
-      var roll=Math.atan2(acc.x,-acc.y)*180/Math.PI;
-      if(screenAngle()===-90||screenAngle()===270) roll=-roll;
-      applyTiltRaw(roll,'sensor');
+      /* Same conversion as devicemotion: the sensor reports the force
+         opposite to gravity, so gravity direction is (-x, -y). */
+      applyTiltRoll(Math.atan2(-acc.x,acc.y)*180/Math.PI,'sensor');
     });
     acc.addEventListener('error',function(){ /* fall back to the other sources */ });
     acc.start();
@@ -662,6 +696,7 @@ function tiltBlockedMessage(permDenied){
 }
 function enableTilt(){
   /* Must run synchronously inside the tap for iOS permission prompts. */
+  resetTiltNeutral();
   startTiltListeners();
   startGenericSensor();
   tiltBtn.textContent='WAITING FOR TILT…';
@@ -752,6 +787,7 @@ var countT=0;
 function startRace(){
   initAudio();
   if(steerMode==='tilt'&&!tilt.gotData) enableTilt();
+  else if(steerMode==='tilt') resetTiltNeutral(); /* centre = how the phone is held as the race starts */
   document.getElementById('startOverlay').style.display='none';
   document.getElementById('finishOverlay').style.display='none';
   document.getElementById('hud').style.display='block';
