@@ -91,6 +91,12 @@
   .finStats .st .l{font-size:10px;letter-spacing:.14em;text-transform:uppercase;opacity:.7;}
   #rotateHint{position:fixed;top:calc(8px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);z-index:15;display:none;padding:8px 16px;border-radius:999px;background:rgba(10,12,18,.8);border:1px solid var(--line);font-size:13px;font-weight:700;}
   @media (orientation:portrait){ #rotateHint{display:block;} #minimap{width:92px;height:92px;} #speedNum{font-size:32px;} .tbtn{width:64px;height:64px;} #btnGas{width:78px;height:78px;} }
+  .locPanel{margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.06);}
+  .locPanel p{margin:6px 0 0;font-size:13px;}
+  #locStatus{font-size:12.5px;line-height:1.45;opacity:.92;min-height:18px;margin-top:8px;}
+  #locName{font-weight:800;color:var(--accent2);}
+  .trackSeg{flex:1;}
+  .trackSeg button{flex:1;}
   #errBox{position:fixed;left:8px;right:8px;bottom:8px;z-index:99;display:none;background:#5c0f0f;color:#ffd9d9;padding:10px 12px;border-radius:8px;font-size:12.5px;white-space:pre-wrap;}
 </style>
 </head>
@@ -142,12 +148,27 @@
 <div class="overlay" id="startOverlay">
   <div class="card">
     <h1>DIRT <em>RALLY</em><br>3D RACING</h1>
-    <p>Three laps of a winding mountain dirt stage. The camera rides just behind and above your car — slide the tail, kiss the apexes, and don't feed it to the trees.</p>
+    <p>Three laps, your choice of stage: the winding mountain dirt track, or a circuit built from the real streets around you. The camera rides just behind and above your car — slide the tail, kiss the apexes, and don't feed it to the trees.</p>
     <div class="howto">
       <div><span class="key">TILT</span><span>Hold the phone in landscape and tilt it left / right to steer — like the phone is your steering wheel.</span></div>
       <div><span class="key">TOUCH</span><span>On-screen ◀ ▶ steer, GAS and BRAKE pedals always work too.</span></div>
       <div><span class="key">⌨️</span><span>Arrows / WASD drive, Space = handbrake for big drifts, R resets the car.</span></div>
       <div><span class="key">🏁</span><span>Dirt slows you down. Drifting through corners builds your score.</span></div>
+    </div>
+    <div class="segRow">TRACK
+      <div class="seg trackSeg" id="trackModeSeg">
+        <button data-mode="random" class="sel">🎲 RANDOM MOUNTAIN</button>
+        <button data-mode="street">📍 MY STREETS</button>
+      </div>
+    </div>
+    <div class="locPanel" id="locPanel" style="display:none">
+      <strong>Race your own neighbourhood</strong>
+      <p>We use your location once to fetch the real street map nearby (OpenStreetMap — the open street map data behind most map apps), find a loop of real streets, and turn it into a closed rally circuit. Buildings, trees, parks and water from that same map are simplified into low-poly blocks and scenery around the track — like a cleaned-up street-level view, not photos.</p>
+      <div class="btnRow" style="margin-top:10px">
+        <button class="bigBtn" id="btnLocate" type="button">📍 FIND MY LOCATION &amp; BUILD TRACK</button>
+      </div>
+      <div id="locStatus">Not built yet. Tap the button, allow location, and stay on this screen while the streets load.</div>
+      <div id="locName"></div>
     </div>
     <div class="segRow">STEERING
       <div class="seg" id="steerModeSeg">
@@ -243,15 +264,23 @@ fill.position.set(-60,40,-80); scene.add(fill);
 })();
 
 /* ================= track definition ================= */
-var CTRL=[[0,-150],[62,-138],[112,-84],[96,-18],[132,42],[82,98],[22,82],[-30,124],[-92,102],[-124,42],[-82,-22],[-114,-84],[-62,-116]];
-var curve=new THREE.CatmullRomCurve3(CTRL.map(function(p){return new THREE.Vector3(p[0],0,p[1]);}),true,'catmullrom',0.6);
+var RANDOM_CTRL=[[0,-150],[62,-138],[112,-84],[96,-18],[132,42],[82,98],[22,82],[-30,124],[-92,102],[-124,42],[-82,-22],[-114,-84],[-62,-116]];
+var CTRL=RANDOM_CTRL.map(function(p){return p.slice();});
 var SAMPLES=600, ROAD_HALF=7.5;
-var centerPts=[], tangents=[];
-for(var i=0;i<SAMPLES;i++){
-  var u=i/SAMPLES;
-  centerPts.push(curve.getPointAt(u));
-  tangents.push(curve.getTangentAt(u).setY(0).normalize());
+var curve=null, centerPts=[], tangents=[];
+var trackMode='random';
+var streetReady=false, streetEnv=null, streetPlaceName='';
+var worldGroup=new THREE.Group(); scene.add(worldGroup);
+function computeSamples(){
+  curve=new THREE.CatmullRomCurve3(CTRL.map(function(p){return new THREE.Vector3(p[0],0,p[1]);}),true,'catmullrom',0.6);
+  centerPts=[]; tangents=[];
+  for(var i=0;i<SAMPLES;i++){
+    var u=i/SAMPLES;
+    centerPts.push(curve.getPointAt(u));
+    tangents.push(curve.getTangentAt(u).setY(0).normalize());
+  }
 }
+computeSamples();
 function nearestOnTrack(p){
   var best=1e9, bi=0;
   for(var i=0;i<SAMPLES;i++){
@@ -260,173 +289,222 @@ function nearestOnTrack(p){
   }
   return {index:bi, dist:Math.sqrt(best)};
 }
-
-/* ground — big textured plane */
-(function(){
-  var c=document.createElement('canvas'); c.width=c.height=256;
-  var g=c.getContext('2d');
-  g.fillStyle='#5d7a35'; g.fillRect(0,0,256,256);
-  for(var k=0;k<5200;k++){
-    var shades=['#55702f','#678641','#4d682c','#718f47','#5a7538'];
-    g.fillStyle=shades[(Math.random()*shades.length)|0];
-    g.fillRect(Math.random()*256,Math.random()*256,2.4,2.4);
-  }
-  for(var k2=0;k2<260;k2++){ g.fillStyle='rgba(122,102,64,.5)'; g.fillRect(Math.random()*256,Math.random()*256,3,1.4); }
-  var tex=new THREE.CanvasTexture(c);
-  tex.wrapS=tex.wrapT=THREE.RepeatWrapping; tex.repeat.set(60,60);
-  tex.encoding=THREE.sRGBEncoding;
-  var ground=new THREE.Mesh(new THREE.PlaneGeometry(760,760),new THREE.MeshStandardMaterial({map:tex,roughness:1,metalness:0}));
-  ground.rotation.x=-Math.PI/2; ground.position.y=-0.08; ground.receiveShadow=true;
-  scene.add(ground);
-})();
-
-/* dirt texture for road */
 function dirtTexture(base,speck){
   var c=document.createElement('canvas'); c.width=128; c.height=256;
   var g=c.getContext('2d');
   g.fillStyle=base; g.fillRect(0,0,128,256);
   for(var k=0;k<2600;k++){ g.fillStyle=speck[(Math.random()*speck.length)|0]; g.globalAlpha=0.25+Math.random()*0.5; g.fillRect(Math.random()*128,Math.random()*256,2,2); }
   g.globalAlpha=0.16; g.fillStyle='#3d2c17';
-  g.fillRect(22,0,7,256); g.fillRect(99,0,7,256); /* tyre lines */
+  g.fillRect(22,0,7,256); g.fillRect(99,0,7,256);
   g.globalAlpha=1;
-  var t=new THREE.CanvasTexture(c);
-  t.wrapS=t.wrapT=THREE.RepeatWrapping; t.encoding=THREE.sRGBEncoding;
-  return t;
+  var tt=new THREE.CanvasTexture(c);
+  tt.wrapS=tt.wrapT=THREE.RepeatWrapping; tt.encoding=THREE.sRGBEncoding;
+  return tt;
+}
+function asphaltTexture(){
+  var c=document.createElement('canvas'); c.width=128; c.height=256;
+  var g=c.getContext('2d');
+  g.fillStyle='#3c3f45'; g.fillRect(0,0,128,256);
+  for(var k=0;k<2200;k++){ var s=['#34373d','#45484f','#2f3237','#4b4e55'][(Math.random()*4)|0]; g.fillStyle=s; g.globalAlpha=0.3+Math.random()*0.4; g.fillRect(Math.random()*128,Math.random()*256,2,2); }
+  g.globalAlpha=0.9; g.fillStyle='#e8e4d2';
+  for(var y=0;y<256;y+=42) g.fillRect(62,y,4,22);
+  g.globalAlpha=1;
+  var tt=new THREE.CanvasTexture(c);
+  tt.wrapS=tt.wrapT=THREE.RepeatWrapping; tt.encoding=THREE.sRGBEncoding;
+  return tt;
+}
+function clearWorld(){
+  while(worldGroup.children.length){
+    var o=worldGroup.children[0];
+    worldGroup.remove(o);
+    if(o.traverse) o.traverse(function(n){ if(n.geometry) n.geometry.dispose(); });
+  }
+}
+function buildWorld(){
+  clearWorld();
+  var isStreet=(trackMode==='street'&&streetReady);
+  (function(){
+    var c=document.createElement('canvas'); c.width=c.height=256;
+    var g=c.getContext('2d');
+    g.fillStyle=isStreet?'#6d7a5a':'#5d7a35'; g.fillRect(0,0,256,256);
+    for(var k=0;k<5200;k++){
+      var shades=isStreet?['#667552','#758264','#5d6c4e','#7d8a6b','#69765a']:['#55702f','#678641','#4d682c','#718f47','#5a7538'];
+      g.fillStyle=shades[(Math.random()*shades.length)|0];
+      g.fillRect(Math.random()*256,Math.random()*256,2.4,2.4);
+    }
+    if(isStreet){ g.fillStyle='rgba(140,140,135,.35)'; for(var q=0;q<40;q++) g.fillRect(Math.random()*256,Math.random()*256,14,10); }
+    var tex=new THREE.CanvasTexture(c);
+    tex.wrapS=tex.wrapT=THREE.RepeatWrapping; tex.repeat.set(60,60); tex.encoding=THREE.sRGBEncoding;
+    var ground=new THREE.Mesh(new THREE.PlaneGeometry(760,760),new THREE.MeshStandardMaterial({map:tex,roughness:1,metalness:0}));
+    ground.rotation.x=-Math.PI/2; ground.position.y=-0.08; ground.receiveShadow=true;
+    worldGroup.add(ground);
+  })();
+  (function(){
+    var pos=[],uv=[],idx=[];
+    for(var i2=0;i2<=SAMPLES;i2++){
+      var p=centerPts[i2%SAMPLES], tg=tangents[i2%SAMPLES];
+      var nx=-tg.z, nz=tg.x;
+      pos.push(p.x+nx*ROAD_HALF,0,p.z+nz*ROAD_HALF, p.x-nx*ROAD_HALF,0,p.z-nz*ROAD_HALF);
+      uv.push(0,i2/6, 1,i2/6);
+      if(i2<SAMPLES){ var a=i2*2; idx.push(a,a+2,a+1, a+1,a+2,a+3); }
+    }
+    var geo=new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+    geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+    geo.setIndex(idx); geo.computeVertexNormals();
+    var mat=isStreet?new THREE.MeshStandardMaterial({map:asphaltTexture(),roughness:.95,metalness:0,side:THREE.DoubleSide})
+                    :new THREE.MeshStandardMaterial({map:dirtTexture('#8a6a42',['#77572f','#9c7c50','#6b4e2a','#a8895c']),roughness:1,metalness:0,side:THREE.DoubleSide});
+    var road=new THREE.Mesh(geo,mat); road.receiveShadow=true; worldGroup.add(road);
+    var pos2=[],idx2=[];
+    for(var j=0;j<=SAMPLES;j++){
+      var p2=centerPts[j%SAMPLES], t2=tangents[j%SAMPLES];
+      var mx=-t2.z, mz=t2.x, W=ROAD_HALF+2.6;
+      pos2.push(p2.x+mx*W,-0.03,p2.z+mz*W, p2.x-mx*W,-0.03,p2.z-mz*W);
+      if(j<SAMPLES){ var b=j*2; idx2.push(b,b+2,b+1, b+1,b+2,b+3); }
+    }
+    var geo2=new THREE.BufferGeometry();
+    geo2.setAttribute('position',new THREE.Float32BufferAttribute(pos2,3));
+    geo2.setIndex(idx2); geo2.computeVertexNormals();
+    var sh=new THREE.Mesh(geo2,new THREE.MeshStandardMaterial({color:isStreet?0x9a968c:0x77603c,roughness:1,side:THREE.DoubleSide}));
+    sh.receiveShadow=true; worldGroup.add(sh);
+  })();
+  (function(){
+    var posts=new THREE.Group();
+    if(isStreet){
+      var poleG=new THREE.CylinderGeometry(0.09,0.09,4.6,6);
+      var poleM=new THREE.MeshStandardMaterial({color:0x2c2f36,roughness:.5,metalness:.6});
+      var lampM=new THREE.MeshStandardMaterial({color:0xfff2b0,emissive:0xffdf7a,emissiveIntensity:1.2});
+      for(var li=0;li<SAMPLES;li+=24){
+        var lp=centerPts[li], lt=tangents[li], lnx=-lt.z, lnz=lt.x, ls=(li/24)%2===0?1:-1;
+        var pole=new THREE.Mesh(poleG,poleM); pole.position.set(lp.x+lnx*ls*(ROAD_HALF+1.2),2.3,lp.z+lnz*ls*(ROAD_HALF+1.2)); pole.castShadow=true; posts.add(pole);
+        var lamp=new THREE.Mesh(new THREE.SphereGeometry(0.28,8,8),lampM); lamp.position.set(lp.x+lnx*ls*(ROAD_HALF+0.6),4.7,lp.z+lnz*ls*(ROAD_HALF+0.6)); posts.add(lamp);
+      }
+    } else {
+      var postGeo=new THREE.BoxGeometry(0.32,1.0,0.32);
+      var red=new THREE.MeshStandardMaterial({color:0xd8281c,roughness:.5});
+      var whi=new THREE.MeshStandardMaterial({color:0xf2f0e8,roughness:.5});
+      for(var i3=0;i3<SAMPLES;i3+=10){
+        var p=centerPts[i3], tg2=tangents[i3], nx=-tg2.z, nz=tg2.x;
+        [-1,1].forEach(function(s){
+          var m=new THREE.Mesh(postGeo,(i3/10)%2===0?red:whi);
+          m.position.set(p.x+nx*s*(ROAD_HALF+1.1),0.5,p.z+nz*s*(ROAD_HALF+1.1));
+          m.castShadow=true; posts.add(m);
+        });
+      }
+    }
+    worldGroup.add(posts);
+  })();
+  if(!isStreet){
+    (function(){
+      var rockMat=new THREE.MeshStandardMaterial({color:0x77808c,roughness:.95,flatShading:true});
+      var snowMat=new THREE.MeshStandardMaterial({color:0xeef3f7,roughness:.8,flatShading:true});
+      for(var i4=0;i4<16;i4++){
+        var ang=(i4/16)*Math.PI*2+Math.random()*0.25;
+        var dist=300+Math.random()*110, h=55+Math.random()*65, r=55+Math.random()*55;
+        var mtn=new THREE.Group();
+        var cone=new THREE.Mesh(new THREE.ConeGeometry(r,h,6),rockMat); cone.position.y=h/2-4; mtn.add(cone);
+        var cap=new THREE.Mesh(new THREE.ConeGeometry(r*0.42,h*0.4,6),snowMat); cap.position.y=h-h*0.2-4; mtn.add(cap);
+        mtn.position.set(Math.cos(ang)*dist,0,Math.sin(ang)*dist); mtn.rotation.y=Math.random()*Math.PI;
+        worldGroup.add(mtn);
+      }
+    })();
+    (function(){
+      var N=170;
+      var trunkG=new THREE.CylinderGeometry(0.22,0.34,2.4,6);
+      var canG=new THREE.ConeGeometry(2.1,5.4,7);
+      var trunks=new THREE.InstancedMesh(trunkG,new THREE.MeshStandardMaterial({color:0x6b4a2c,roughness:1}),N);
+      var cans=new THREE.InstancedMesh(canG,new THREE.MeshStandardMaterial({color:0x2f6126,roughness:.9,flatShading:true}),N);
+      trunks.castShadow=true; cans.castShadow=true;
+      var dummy=new THREE.Object3D(), placed=0, guard=0;
+      var camStart=centerPts[0].clone().addScaledVector(tangents[0],-11);
+      while(placed<N&&guard++<4000){
+        var x=(Math.random()-0.5)*520, z=(Math.random()-0.5)*520;
+        if(Math.abs(x)>330||Math.abs(z)>330) continue;
+        var tmp=new THREE.Vector3(x,0,z);
+        if(nearestOnTrack(tmp).dist<ROAD_HALF+12) continue;
+        if(tmp.distanceTo(camStart)<17) continue;
+        var s=0.8+Math.random()*0.9;
+        dummy.position.set(x,1.2*s,z); dummy.scale.setScalar(s); dummy.rotation.y=Math.random()*3; dummy.updateMatrix(); trunks.setMatrixAt(placed,dummy.matrix);
+        dummy.position.y=(2.4+2.4)*s; dummy.updateMatrix(); cans.setMatrixAt(placed,dummy.matrix);
+        placed++;
+      }
+      trunks.count=cans.count=placed; worldGroup.add(trunks); worldGroup.add(cans);
+      var rockMat=new THREE.MeshStandardMaterial({color:0x8b8d90,roughness:1,flatShading:true});
+      for(var i5=0;i5<26;i5++){
+        var u=Math.random(), pp=curve.getPointAt(u), tg=curve.getTangentAt(u);
+        var s2=Math.random()<0.5?-1:1, off=ROAD_HALF+3+Math.random()*7;
+        var rock=new THREE.Mesh(new THREE.DodecahedronGeometry(0.5+Math.random()*0.9,0),rockMat);
+        rock.position.set(pp.x+(-tg.z)*s2*off,0.35,pp.z+tg.x*s2*off); rock.rotation.set(Math.random()*3,Math.random()*3,Math.random()*3); rock.castShadow=true; worldGroup.add(rock);
+      }
+      var hayMat=new THREE.MeshStandardMaterial({color:0xd9a83e,roughness:.9});
+      var hayGeo=new THREE.CylinderGeometry(0.85,0.85,1.1,12);
+      for(var i6=0;i6<14;i6++){
+        var u2=(i6/14)+Math.random()*0.03, p2=curve.getPointAt(u2), t2=curve.getTangentAt(u2);
+        var s3=i6%2===0?-1:1;
+        var hay=new THREE.Mesh(hayGeo,hayMat); hay.rotation.z=Math.PI/2;
+        hay.position.set(p2.x+(-t2.z)*s3*(ROAD_HALF+2.2),0.85,p2.z+t2.x*s3*(ROAD_HALF+2.2)); hay.castShadow=true; worldGroup.add(hay);
+      }
+    })();
+  } else {
+    var env=streetEnv||{buildings:[],trees:[],waters:[],parks:[]};
+    var grp=new THREE.Group();
+    var palette=[0xd8cfc0,0xb8c0c8,0xe2b48a,0x9fb4c4,0xc9a99a,0xe6e1d4,0xa8b39a];
+    env.buildings.slice(0,140).forEach(function(b,bi){
+      var mat=new THREE.MeshStandardMaterial({color:palette[bi%palette.length],roughness:.85,flatShading:true});
+      var box=new THREE.Mesh(new THREE.BoxGeometry(b.w,b.h,b.d),mat);
+      box.position.set(b.x,b.h/2,b.z); box.rotation.y=b.rot||0; box.castShadow=true; box.receiveShadow=true; grp.add(box);
+      var roof=new THREE.Mesh(new THREE.BoxGeometry(b.w*1.02,0.5,b.d*1.02),new THREE.MeshStandardMaterial({color:0x5a4a42,roughness:1}));
+      roof.position.set(b.x,b.h+0.25,b.z); roof.rotation.y=b.rot||0; grp.add(roof);
+    });
+    (env.parks||[]).forEach(function(pk){
+      var m=new THREE.Mesh(new THREE.CircleGeometry(pk.r,18),new THREE.MeshStandardMaterial({color:0x4e7a32,roughness:1}));
+      m.rotation.x=-Math.PI/2; m.position.set(pk.x,0.02,pk.z); m.receiveShadow=true; grp.add(m);
+    });
+    (env.waters||[]).forEach(function(w){
+      var m=new THREE.Mesh(new THREE.CircleGeometry(w.r,18),new THREE.MeshStandardMaterial({color:0x3f7fae,roughness:.35,metalness:.1}));
+      m.rotation.x=-Math.PI/2; m.position.set(w.x,0.02,w.z); grp.add(m);
+    });
+    var treePts=(env.trees||[]).slice(0,120);
+    for(var ti=0;ti<70;ti++){
+      var u3=Math.random(), pp3=curve.getPointAt(u3), tg3=curve.getTangentAt(u3), ss=Math.random()<0.5?-1:1, off2=ROAD_HALF+5+Math.random()*16;
+      treePts.push({x:pp3.x+(-tg3.z)*ss*off2, z:pp3.z+tg3.x*ss*off2});
+    }
+    treePts.forEach(function(tp){
+      if(nearestOnTrack(new THREE.Vector3(tp.x,0,tp.z)).dist<ROAD_HALF+3) return;
+      var tr=new THREE.Group();
+      var trunk=new THREE.Mesh(new THREE.CylinderGeometry(0.18,0.26,1.8,6),new THREE.MeshStandardMaterial({color:0x6b4a2c,roughness:1})); trunk.position.y=0.9; tr.add(trunk);
+      var can=new THREE.Mesh(new THREE.SphereGeometry(1.7+Math.random()*0.7,8,7),new THREE.MeshStandardMaterial({color:0x356b28,roughness:.9,flatShading:true})); can.position.y=3.1; can.castShadow=true; tr.add(can);
+      tr.position.set(tp.x,0,tp.z); grp.add(tr);
+    });
+    var density=env.buildings.length>40?46:(env.buildings.length>10?30:16);
+    for(var fi=0;fi<density;fi++){
+      var ang2=Math.random()*Math.PI*2, dist2=170+Math.random()*130;
+      var fx=Math.cos(ang2)*dist2, fz=Math.sin(ang2)*dist2;
+      if(nearestOnTrack(new THREE.Vector3(fx,0,fz)).dist<30) continue;
+      var fh=8+Math.random()*(env.buildings.length>40?34:14);
+      var fb=new THREE.Mesh(new THREE.BoxGeometry(12+Math.random()*14,fh,12+Math.random()*14),new THREE.MeshStandardMaterial({color:palette[fi%palette.length],roughness:.9,flatShading:true}));
+      fb.position.set(fx,fh/2,fz); fb.rotation.y=Math.random(); grp.add(fb);
+    }
+    worldGroup.add(grp);
+  }
+  (function(){
+    var g=new THREE.Group();
+    var poleMat=new THREE.MeshStandardMaterial({color:0x22262e,roughness:.4,metalness:.7});
+    [-1,1].forEach(function(s){
+      var pole=new THREE.Mesh(new THREE.CylinderGeometry(0.28,0.28,7.4,10),poleMat);
+      pole.position.set(s*(ROAD_HALF+1.4),3.7,0); pole.castShadow=true; g.add(pole);
+    });
+    var banner=new THREE.Mesh(new THREE.BoxGeometry((ROAD_HALF+1.4)*2,1.5,0.35),new THREE.MeshStandardMaterial({color:0xf0440d,roughness:.5}));
+    banner.position.y=6.6; banner.castShadow=true; g.add(banner);
+    var p0=centerPts[0], t0=tangents[0];
+    g.position.copy(p0); g.rotation.y=Math.atan2(t0.x,t0.z);
+    worldGroup.add(g);
+  })();
+  if(typeof updateMinimapBounds==='function') updateMinimapBounds();
+  if(typeof placeAtStart==='function' && typeof carState!=='undefined' && carState.pos) placeAtStart();
 }
 
-/* road ribbon */
-(function(){
-  var pos=[],uv=[],idx=[];
-  for(var i2=0;i2<=SAMPLES;i2++){
-    var p=centerPts[i2%SAMPLES], t=tangents[i2%SAMPLES];
-    var nx=-t.z, nz=t.x;
-    pos.push(p.x+nx*ROAD_HALF,0,p.z+nz*ROAD_HALF, p.x-nx*ROAD_HALF,0,p.z-nz*ROAD_HALF);
-    uv.push(0,i2/6, 1,i2/6);
-    if(i2<SAMPLES){ var a=i2*2; idx.push(a,a+2,a+1, a+1,a+2,a+3); }
-  }
-  var geo=new THREE.BufferGeometry();
-  geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
-  geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
-  geo.setIndex(idx); geo.computeVertexNormals();
-  var road=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({map:dirtTexture('#8a6a42',['#77572f','#9c7c50','#6b4e2a','#a8895c']),roughness:1,metalness:0,side:THREE.DoubleSide}));
-  road.receiveShadow=true; scene.add(road);
-  /* soft dirt shoulder */
-  var pos2=[],idx2=[];
-  for(var j=0;j<=SAMPLES;j++){
-    var p2=centerPts[j%SAMPLES], t2=tangents[j%SAMPLES];
-    var mx=-t2.z, mz=t2.x, W=ROAD_HALF+2.6;
-    pos2.push(p2.x+mx*W,-0.03,p2.z+mz*W, p2.x-mx*W,-0.03,p2.z-mz*W);
-    if(j<SAMPLES){ var b=j*2; idx2.push(b,b+2,b+1, b+1,b+2,b+3); }
-  }
-  var geo2=new THREE.BufferGeometry();
-  geo2.setAttribute('position',new THREE.Float32BufferAttribute(pos2,3));
-  geo2.setIndex(idx2); geo2.computeVertexNormals();
-  var sh=new THREE.Mesh(geo2,new THREE.MeshStandardMaterial({color:0x77603c,roughness:1,side:THREE.DoubleSide}));
-  sh.receiveShadow=true; scene.add(sh);
-})();
-
-/* edge marker posts — red / white */
-(function(){
-  var postGeo=new THREE.BoxGeometry(0.32,1.0,0.32);
-  var red=new THREE.MeshStandardMaterial({color:0xd8281c,roughness:.5});
-  var whi=new THREE.MeshStandardMaterial({color:0xf2f0e8,roughness:.5});
-  var posts=new THREE.Group();
-  for(var i3=0;i3<SAMPLES;i3+=10){
-    var p=centerPts[i3], t=tangents[i3], nx=-t.z, nz=t.x, side=i3%20===0?1:-1;
-    [-1,1].forEach(function(s){
-      var m=new THREE.Mesh(postGeo,(i3/10)%2===0?red:whi);
-      m.position.set(p.x+nx*s*(ROAD_HALF+1.1),0.5,p.z+nz*s*(ROAD_HALF+1.1));
-      m.castShadow=true; posts.add(m);
-    });
-    void side;
-  }
-  scene.add(posts);
-})();
-
-/* mountains ring */
-(function(){
-  var rockMat=new THREE.MeshStandardMaterial({color:0x77808c,roughness:.95,flatShading:true});
-  var snowMat=new THREE.MeshStandardMaterial({color:0xeef3f7,roughness:.8,flatShading:true});
-  for(var i4=0;i4<16;i4++){
-    var ang=(i4/16)*Math.PI*2+Math.random()*0.25;
-    var dist=300+Math.random()*110, h=55+Math.random()*65, r=55+Math.random()*55;
-    var mtn=new THREE.Group();
-    var cone=new THREE.Mesh(new THREE.ConeGeometry(r,h,6),rockMat);
-    cone.position.y=h/2-4; mtn.add(cone);
-    var cap=new THREE.Mesh(new THREE.ConeGeometry(r*0.42,h*0.4,6),snowMat);
-    cap.position.y=h-h*0.2-4; mtn.add(cap);
-    mtn.position.set(Math.cos(ang)*dist,0,Math.sin(ang)*dist);
-    mtn.rotation.y=Math.random()*Math.PI;
-    scene.add(mtn);
-  }
-})();
-
-/* trees — instanced trunks + canopies */
-(function(){
-  var N=170;
-  var trunkG=new THREE.CylinderGeometry(0.22,0.34,2.4,6);
-  var canG=new THREE.ConeGeometry(2.1,5.4,7);
-  var trunks=new THREE.InstancedMesh(trunkG,new THREE.MeshStandardMaterial({color:0x6b4a2c,roughness:1}),N);
-  var cans=new THREE.InstancedMesh(canG,new THREE.MeshStandardMaterial({color:0x2f6126,roughness:.9,flatShading:true}),N);
-  trunks.castShadow=true; cans.castShadow=true;
-  var dummy=new THREE.Object3D(), placed=0, guard=0;
-  var camStart=centerPts[0].clone().addScaledVector(tangents[0],-11);
-  while(placed<N&&guard++<4000){
-    var x=(Math.random()-0.5)*520, z=(Math.random()-0.5)*520;
-    if(Math.abs(x)>330||Math.abs(z)>330) continue;
-    var tmp=new THREE.Vector3(x,0,z);
-    if(nearestOnTrack(tmp).dist<ROAD_HALF+12) continue;
-    if(tmp.distanceTo(camStart)<17) continue;
-    var s=0.8+Math.random()*0.9;
-    dummy.position.set(x,1.2*s,z); dummy.scale.setScalar(s); dummy.rotation.y=Math.random()*3;
-    dummy.updateMatrix(); trunks.setMatrixAt(placed,dummy.matrix);
-    dummy.position.y=(2.4+2.4)*s; dummy.updateMatrix(); cans.setMatrixAt(placed,dummy.matrix);
-    placed++;
-  }
-  trunks.count=cans.count=placed;
-  scene.add(trunks); scene.add(cans);
-})();
-
-/* rocks + hay bales */
-(function(){
-  var rockMat=new THREE.MeshStandardMaterial({color:0x8b8d90,roughness:1,flatShading:true});
-  for(var i5=0;i5<26;i5++){
-    var u=Math.random(), p=curve.getPointAt(u), t=curve.getTangentAt(u);
-    var s2=Math.random()<0.5?-1:1, off=ROAD_HALF+3+Math.random()*7;
-    var rock=new THREE.Mesh(new THREE.DodecahedronGeometry(0.5+Math.random()*0.9,0),rockMat);
-    rock.position.set(p.x+(-t.z)*s2*off,0.35,p.z+t.x*s2*off);
-    rock.rotation.set(Math.random()*3,Math.random()*3,Math.random()*3);
-    rock.castShadow=true; scene.add(rock);
-  }
-  var hayMat=new THREE.MeshStandardMaterial({color:0xd9a83e,roughness:.9});
-  var hayGeo=new THREE.CylinderGeometry(0.85,0.85,1.1,12);
-  for(var i6=0;i6<14;i6++){
-    var u2=(i6/14)+Math.random()*0.03, p2=curve.getPointAt(u2), t2=curve.getTangentAt(u2);
-    var s3=i6%2===0?-1:1;
-    var hay=new THREE.Mesh(hayGeo,hayMat);
-    hay.rotation.z=Math.PI/2;
-    hay.position.set(p2.x+(-t2.z)*s3*(ROAD_HALF+2.2),0.85,p2.z+t2.x*s3*(ROAD_HALF+2.2));
-    hay.castShadow=true; scene.add(hay);
-  }
-})();
-
-/* start gantry */
-(function(){
-  var g=new THREE.Group();
-  var poleMat=new THREE.MeshStandardMaterial({color:0x22262e,roughness:.4,metalness:.7});
-  [-1,1].forEach(function(s){
-    var pole=new THREE.Mesh(new THREE.CylinderGeometry(0.28,0.28,7.4,10),poleMat);
-    pole.position.set(s*(ROAD_HALF+1.4),3.7,0); pole.castShadow=true; g.add(pole);
-  });
-  var banner=new THREE.Mesh(new THREE.BoxGeometry((ROAD_HALF+1.4)*2,1.5,0.35),
-    new THREE.MeshStandardMaterial({color:0xf0440d,roughness:.5}));
-  banner.position.y=6.6; banner.castShadow=true; g.add(banner);
-  var p0=centerPts[0], t0=tangents[0];
-  g.position.copy(p0);
-  g.rotation.y=Math.atan2(t0.x,t0.z);
-  scene.add(g);
-})();
-
+buildWorld();
 /* clouds */
 var clouds=[];
 (function(){
@@ -741,6 +819,160 @@ document.getElementById('steerModeSeg').addEventListener('click',function(e){
   if(steerMode==='tilt'&&!tilt.enabled) enableTilt();
 });
 
+/* ================= street-map track (geolocation + OpenStreetMap) ================= */
+var locStatusEl=document.getElementById('locStatus');
+var locNameEl=document.getElementById('locName');
+var locPanelEl=document.getElementById('locPanel');
+var streetBuilding=false;
+function setLocStatus(s){ if(locStatusEl) locStatusEl.textContent=s; }
+document.getElementById('trackModeSeg').addEventListener('click',function(e){
+  var b=e.target.closest('button'); if(!b) return;
+  var mode=b.getAttribute('data-mode');
+  var btns=this.querySelectorAll('button');
+  for(var i=0;i<btns.length;i++) btns[i].classList.toggle('sel',btns[i]===b);
+  if(mode===trackMode) return;
+  trackMode=mode;
+  locPanelEl.style.display=(mode==='street')?'block':'none';
+  if(mode==='random'){
+    CTRL=RANDOM_CTRL.map(function(p){return p.slice();});
+    computeSamples(); buildWorld(); if(typeof placeAtStart==='function'&&carState.pos) placeAtStart();
+    setLocStatus('Random mountain track selected.');
+  } else if(streetReady){
+    /* street CTRL is kept in streetCTRL */
+    CTRL=streetCTRL.map(function(p){return p.slice();});
+    computeSamples(); buildWorld(); if(typeof placeAtStart==='function'&&carState.pos) placeAtStart();
+  }
+});
+var streetCTRL=null;
+function projFactory(lat0,lon0){
+  var kx=111320*Math.cos(lat0*Math.PI/180), kz=110540;
+  return function(lat,lon){ return {x:(lon-lon0)*kx, z:-(lat-lat0)*kz}; };
+}
+function buildStreetTrack(){
+  if(streetBuilding) return;
+  if(!navigator.geolocation){ setLocStatus('This browser has no geolocation — use the random track, or open the game in Chrome/Safari on your phone.'); return; }
+  streetBuilding=true;
+  var btn=document.getElementById('btnLocate'); btn.textContent='⏳ WORKING…';
+  setLocStatus('Step 1 of 3: asking for your location… allow it when the browser asks.');
+  navigator.geolocation.getCurrentPosition(function(pos){
+    var lat=pos.coords.latitude, lon=pos.coords.longitude;
+    setLocStatus('Step 2 of 3: found you ('+lat.toFixed(4)+', '+lon.toFixed(4)+'). Fetching the real street map around you…');
+    /* place name (best effort) */
+    fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat='+lat+'&lon='+lon)
+      .then(function(r){return r.json();})
+      .then(function(j){ if(j&&j.display_name){ streetPlaceName=j.display_name; locNameEl.textContent='📍 '+j.display_name; } })
+      .catch(function(){});
+    var q='[out:json][timeout:20];('+
+      'way["highway"]["highway"!~"footway|path|cycleway|steps|pedestrian|track|corridor|elevator"](around:850,'+lat+','+lon+');'+
+      'way["building"](around:750,'+lat+','+lon+');'+
+      'node["natural"="tree"](around:750,'+lat+','+lon+');'+
+      'way["leisure"="park"](around:750,'+lat+','+lon+');'+
+      'way["natural"="water"](around:750,'+lat+','+lon+');'+
+      ');out geom 600;';
+    fetch('https://overpass-api.de/api/interpreter',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'data='+encodeURIComponent(q)})
+      .then(function(r){ if(!r.ok) throw new Error('map server '+r.status); return r.json(); })
+      .then(function(data){ setLocStatus('Step 3 of 3: street map downloaded — finding a loop of real streets and building your circuit…'); setTimeout(function(){ finishStreetBuild(data,lat,lon,btn); },30); })
+      .catch(function(err){ streetBuilding=false; btn.textContent='📍 TRY AGAIN — FIND MY LOCATION & BUILD TRACK'; setLocStatus('Could not fetch the street map ('+err.message+'). Check your connection and try again, or race the random track.'); });
+  },function(err){
+    streetBuilding=false; btn.textContent='📍 FIND MY LOCATION & BUILD TRACK';
+    setLocStatus(err.code===1?'Location was denied. Allow location for this site in your browser settings, then tap again — or race the random track.':'Could not get your location ('+err.message+'). Try again outdoors / with GPS on, or race the random track.');
+  },{enableHighAccuracy:true,timeout:15000,maximumAge:60000});
+}
+function finishStreetBuild(data,lat0,lon0,btn){
+  try{
+    var proj=projFactory(lat0,lon0);
+    var els=(data&&data.elements)||[];
+    var roadWays=[], bldWays=[], treeNodes=[], parkWays=[], waterWays=[];
+    els.forEach(function(el){
+      if(el.type==='way'&&el.tags&&el.tags.highway&&el.geometry&&el.geometry.length>1) roadWays.push(el);
+      else if(el.type==='way'&&el.tags&&el.tags.building&&el.geometry&&el.geometry.length>2) bldWays.push(el);
+      else if(el.type==='node'&&el.tags&&el.tags.natural==='tree') treeNodes.push(el);
+      else if(el.type==='way'&&el.tags&&el.tags.leisure==='park'&&el.geometry) parkWays.push(el);
+      else if(el.type==='way'&&el.tags&&el.tags.natural==='water'&&el.geometry) waterWays.push(el);
+    });
+    if(!roadWays.length) throw new Error('no roads found nearby');
+    /* --- graph walk over real streets to find a flowing loop --- */
+    var nodes={};
+    function key(lat,lon){ return lat.toFixed(5)+','+lon.toFixed(5); }
+    function getNode(lat,lon){ var k=key(lat,lon); if(!nodes[k]){ var pr=proj(lat,lon); nodes[k]={k:k,x:pr.x,z:pr.z,nb:{}}; } return nodes[k]; }
+    roadWays.forEach(function(w){
+      var prev=null;
+      w.geometry.forEach(function(gp){ var n=getNode(gp.lat,gp.lon); if(prev){ n.nb[prev.k]=prev; prev.nb[n.k]=n; } prev=n; });
+    });
+    var allNodes=Object.keys(nodes).map(function(k){return nodes[k];});
+    /* start at the mapped node closest to the player */
+    var start=allNodes[0], bestD=1e18;
+    allNodes.forEach(function(n){ var d=n.x*n.x+n.z*n.z; if(d<bestD){bestD=d;start=n;} });
+    var path=[start], prevNode=null, cur=start, closed=false;
+    for(var step=0; step<400; step++){
+      var cands=Object.keys(cur.nb).map(function(k){return cur.nb[k];}).filter(function(n){ return n!==prevNode; });
+      if(!cands.length) break;
+      var closing=cands.filter(function(n){return n===start;});
+      if(closing.length&&path.length>=10){ closed=true; break; }
+      var fresh=cands.filter(function(n){ return path.indexOf(n)<0; });
+      var pool=fresh.length?fresh:cands;
+      /* prefer going straightest — flowing rally corners, not hairpin zig-zags */
+      var vx=prevNode?(cur.x-prevNode.x):1, vz=prevNode?(cur.z-prevNode.z):0;
+      pool.sort(function(a,b){
+        function score(n){ var dx=n.x-cur.x, dz=n.z-cur.z, L=Math.hypot(dx,dz)||1, V=Math.hypot(vx,vz)||1; return (dx*vx+dz*vz)/(L*V); }
+        return score(b)-score(a);
+      });
+      var nxt=pool[0];
+      if(nxt===start) { closed=true; break; }
+      path.push(nxt); prevNode=cur; cur=nxt;
+    }
+    var rawPts;
+    if(path.length>=8){
+      rawPts=path.map(function(n){return {x:n.x,z:n.z};});
+    } else {
+      /* fallback: angular ring of real road points around you */
+      var cx=0,cz=0; allNodes.forEach(function(n){cx+=n.x;cz+=n.z;}); cx/=allNodes.length; cz/=allNodes.length;
+      var sectors={};
+      allNodes.forEach(function(n){ var a=Math.round(((Math.atan2(n.z-cz,n.x-cx)+Math.PI)/(Math.PI*2))*15)%16; var d=Math.hypot(n.x-cx,n.z-cz); if(!sectors[a]||d>sectors[a].d) sectors[a]={x:n.x,z:n.z,d:d}; });
+      rawPts=Object.keys(sectors).sort(function(a,b){return (+a)-(+b);}).map(function(k){return sectors[k];});
+      if(rawPts.length<8) throw new Error('not enough connected streets nearby to make a loop');
+    }
+    /* simplify: keep a point every ~16 m of real street, cap at 26 corners */
+    var simp=[rawPts[0]], acc=0;
+    for(var si=1;si<rawPts.length;si++){ acc+=Math.hypot(rawPts[si].x-rawPts[si-1].x, rawPts[si].z-rawPts[si-1].z); if(acc>=16){ simp.push(rawPts[si]); acc=0; } }
+    if(simp.length>26){ var stride=simp.length/26, out=[]; for(var oi=0;oi<26;oi++) out.push(simp[Math.floor(oi*stride)]); simp=out; }
+    if(simp.length<8) throw new Error('the street loop nearby is too small');
+    /* transform: centre + scale the real layout to fit the game world (~250 m across) */
+    var mnx=1e18,mxx=-1e18,mnz=1e18,mxz=-1e18;
+    simp.forEach(function(p){ mnx=Math.min(mnx,p.x); mxx=Math.max(mxx,p.x); mnz=Math.min(mnz,p.z); mxz=Math.max(mxz,p.z); });
+    var ccx=(mnx+mxx)/2, ccz=(mnz+mxz)/2, sc=250/Math.max(mxx-mnx, mxz-mnz, 40);
+    function toWorld(px,pz){ return {x:(px-ccx)*sc, z:(pz-ccz)*sc}; }
+    streetCTRL=simp.map(function(p){ var w=toWorld(p.x,p.z); return [Math.round(w.x*10)/10, Math.round(w.z*10)/10]; });
+    CTRL=streetCTRL.map(function(p){return p.slice();});
+    computeSamples();
+    /* --- simplified surroundings from the same map --- */
+    function centroidWorld(geom){ var sx=0,sz=0; geom.forEach(function(gp){ var pr=proj(gp.lat,gp.lon); sx+=pr.x; sz+=pr.z; }); return toWorld(sx/geom.length, sz/geom.length); }
+    function extent(geom){ var a=1e18,b=-1e18,c=1e18,d=-1e18; geom.forEach(function(gp){ var pr=proj(gp.lat,gp.lon); a=Math.min(a,pr.x); b=Math.max(b,pr.x); c=Math.min(c,pr.z); d=Math.max(d,pr.z); }); return {w:Math.max((b-a)*sc,5), d:Math.max((d-c)*sc,5)}; }
+    var buildings=[];
+    bldWays.forEach(function(w){
+      var ctr=centroidWorld(w.geometry), ex=extent(w.geometry);
+      var dist=nearestOnTrack(new THREE.Vector3(ctr.x,0,ctr.z)).dist;
+      if(dist<ROAD_HALF+Math.max(ex.w,ex.d)/2+2||dist>110) return;
+      var lv=parseInt(w.tags['building:levels'],10);
+      var h=lv?Math.min(lv*3.4,42):(8+((buildings.length*37)%17));
+      buildings.push({x:ctr.x,z:ctr.z,w:Math.min(ex.w,30),d:Math.min(ex.d,30),h:h,rot:0});
+    });
+    var trees=treeNodes.map(function(n){ var pr=proj(n.lat,n.lon); return toWorld(pr.x,pr.z); }).filter(function(p){ return Math.abs(p.x)<200&&Math.abs(p.z)<200; });
+    function patches(ways){ return ways.map(function(w){ var ctr=centroidWorld(w.geometry); return {x:ctr.x,z:ctr.z,r:14}; }).filter(function(p){ return Math.abs(p.x)<220&&Math.abs(p.z)<220; }); }
+    streetEnv={buildings:buildings, trees:trees, parks:patches(parkWays), waters:patches(waterWays)};
+    streetReady=true; streetBuilding=false;
+    buildWorld(); placeAtStart();
+    btn.textContent='↻ REBUILD FROM MY LOCATION';
+    var kind=buildings.length>40?'dense city blocks and taller buildings':(buildings.length>10?'houses and low blocks':'open streets with scattered buildings');
+    setLocStatus('Done! Your circuit follows '+simp.length+' corners of real streets nearby ('+roadWays.length+' streets mapped'+(closed?', loop closed on real roads':'')+'). Surroundings simplified from the map: '+kind+', '+buildings.length+' buildings, '+trees.length+' mapped trees'+(streetEnv.parks.length?', a park':'')+(streetEnv.waters.length?', water nearby':'')+'. Press START RACE!');
+    showMsg('YOUR STREETS','Track built — press Start',2200);
+  }catch(err){
+    streetBuilding=false; btn.textContent='📍 TRY AGAIN — FIND MY LOCATION & BUILD TRACK';
+    setLocStatus('That area did not work: '+err.message+'. Try again, or race the random mountain track instead.');
+  }
+}
+document.getElementById('btnLocate').addEventListener('click',function(){ initAudio(); buildStreetTrack(); });
+
 /* ================= race state ================= */
 var TOTAL_LAPS=3;
 var state='menu'; /* menu | count | race | paused | done */
@@ -786,6 +1018,12 @@ function showMsg(big,sub,hold){
 var countT=0;
 function startRace(){
   initAudio();
+  if(trackMode==='street'&&!streetReady){
+    locPanelEl.style.display='block';
+    setLocStatus('Build your street track first — tap “Find my location & build track” above, then press Start.');
+    buildStreetTrack();
+    return;
+  }
   if(steerMode==='tilt'&&!tilt.gotData) enableTilt();
   else if(steerMode==='tilt') resetTiltNeutral(); /* centre = how the phone is held as the race starts */
   document.getElementById('startOverlay').style.display='none';
@@ -794,6 +1032,7 @@ function startRace(){
   lap=1; lastLapT=null; bestLapT=null; score=0; driftChain=0; raceClock=0;
   placeAtStart();
   state='count'; countT=3.999;
+  if(trackMode==='street') showMsg('', streetPlaceName?('Racing near '+streetPlaceName.split(',').slice(0,2).join(',')):'Racing your streets',2600);
   document.getElementById('driftScore').textContent='SCORE 0';
   updateLapPips();
 }
@@ -826,7 +1065,11 @@ function finishRace(){
 /* ================= minimap ================= */
 var mm=document.getElementById('minimap').getContext('2d');
 var mmBounds={minX:1e9,maxX:-1e9,minZ:1e9,maxZ:-1e9};
-centerPts.forEach(function(p){ mmBounds.minX=Math.min(mmBounds.minX,p.x); mmBounds.maxX=Math.max(mmBounds.maxX,p.x); mmBounds.minZ=Math.min(mmBounds.minZ,p.z); mmBounds.maxZ=Math.max(mmBounds.maxZ,p.z); });
+function updateMinimapBounds(){
+  mmBounds={minX:1e9,maxX:-1e9,minZ:1e9,maxZ:-1e9};
+  centerPts.forEach(function(p){ mmBounds.minX=Math.min(mmBounds.minX,p.x); mmBounds.maxX=Math.max(mmBounds.maxX,p.x); mmBounds.minZ=Math.min(mmBounds.minZ,p.z); mmBounds.maxZ=Math.max(mmBounds.maxZ,p.z); });
+}
+updateMinimapBounds();
 function drawMinimap(){
   var W=236,H=236,pad=18;
   var sx=(W-pad*2)/(mmBounds.maxX-mmBounds.minX), sz=(H-pad*2)/(mmBounds.maxZ-mmBounds.minZ), s=Math.min(sx,sz);
