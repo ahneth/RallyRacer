@@ -15,7 +15,7 @@
 <meta name="apple-mobile-web-app-title" content="Dirt Rally" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>3D Rally Racing</title>
-<link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="style-20261212.css" />
 </head>
 <body class="noselect">
 <div id="game"></div>
@@ -28,6 +28,12 @@
     <div class="row"><span class="lab">Last</span><span class="val" id="lastLap">—</span></div>
     <div class="row"><span class="lab">Best</span><span class="val" id="bestLap">—</span></div>
     <div id="lapPips"><span></span><span></span><span></span></div>
+    <div id="hudWeather">🌤️ weather —</div>
+  </div>
+
+  <div id="topBtns">
+    <button class="miniBtn" id="btnPause">⏸ PAUSE</button>
+    <button class="miniBtn" id="btnResetCar">↺ RESET CAR</button>
   </div>
 
   <div id="rightTop">
@@ -43,18 +49,18 @@
   <div id="centerMsg"><div id="bigMsg"></div><div id="subMsg"></div></div>
 
   <div id="tiltBox" class="plate">
-    <div class="lab" id="tiltLab">Steering — touch / keys</div>
+    <div class="lab" id="tiltLab">Steering — joypad / keys</div>
     <div id="tiltTrack"><div id="tiltDot"></div></div>
   </div>
 
-  <div id="topBtns">
-    <button class="miniBtn" id="btnResetCar">RESET<br>CAR</button>
-    <button class="miniBtn" id="btnPause">PAUSE</button>
-  </div>
-
   <div class="ctl" id="steerCtl">
-    <div class="tbtn" id="btnLeft"><span class="in"><span class="arrow">◀</span><small>LEFT</small></span></div>
-    <div class="tbtn" id="btnRight"><span class="in"><span class="arrow">▶</span><small>RIGHT</small></span></div>
+    <div id="joypad" role="slider" aria-label="Steering joypad — slide left or right" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+      <span class="joyArrow joyL">◀</span>
+      <span class="joyTrack"><span class="joyFill" id="joyFill"></span><span class="joyCentre"></span></span>
+      <span class="joyArrow joyR">▶</span>
+      <div id="joyKnob"><span class="joyGrip"></span></div>
+      <div class="joyLab">STEER</div>
+    </div>
   </div>
   <div class="ctl" id="pedalCtl">
     <div class="tbtn" id="btnBrake"><span class="in">BRAKE<small>▼</small></span></div>
@@ -67,6 +73,10 @@
     <h1>DIRT <em>RALLY</em><br>3D RACING</h1>
     <p>3 laps. Pick a car and a track, then go.</p>
     <div id="dayNightLabel"></div>
+    <div id="weatherRow">
+      <span id="weatherLabel">🌤️ Weather: tap MY WEATHER and allow location — the race will match your real sky.</span>
+      <button id="btnWeather" type="button">📍 MY WEATHER</button>
+    </div>
     <div class="segRow">CAR
       <div class="seg carSeg" id="carSeg">
         <button data-car="rally" class="sel">🚗 RALLY CAR</button>
@@ -97,25 +107,26 @@
     </div>
     <div class="segRow">STEERING
       <div class="seg" id="steerModeSeg">
-        <button data-mode="tilt" class="sel">TILT + TOUCH</button>
-        <button data-mode="touch">TOUCH ONLY</button>
+        <button data-mode="tilt" class="sel">TILT + JOYPAD</button>
+        <button data-mode="touch">JOYPAD ONLY</button>
       </div>
     </div>
     <div class="btnRow">
       <button class="bigBtn" id="btnStart">START RACE</button>
       <button class="ghostBtn" id="btnTilt">ENABLE TILT STEERING</button>
     </div>
-    <div id="tiltState">Tilt: not enabled yet — tap “Enable Tilt Steering”, or just use the touch controls.</div>
+    <div id="tiltState">Tilt: not enabled yet — tap “Enable Tilt Steering”, or just use the joypad.</div>
     <details>
       <summary>How to play</summary>
       <div class="howto">
         <div><span class="key">TILT</span><span>Hold the phone in landscape and tilt it left / right to steer — like the phone is your steering wheel.</span></div>
-        <div><span class="key">TOUCH</span><span>On-screen ◀ ▶ steer, GAS and BRAKE pedals always work too.</span></div>
+        <div><span class="key">JOYPAD</span><span>Slide the steering knob left / right — a little slide is a gentle turn, full slide is full lock. GAS and BRAKE pedals always work too.</span></div>
         <div><span class="key">⌨️</span><span>Arrows / WASD drive, Space = handbrake for big drifts, R resets the car, P pauses.</span></div>
         <div><span class="key">🏁</span><span>3 laps. Cross the chequered start/finish line to start each new lap. Dirt slows you down; drifting through corners builds your score.</span></div>
         <div><span class="key">🧱</span><span>An invisible wall 10 m beyond the track edge stops you driving too far off. Yellow chevron boards warn you before tight corners — follow the arrows.</span></div>
         <div><span class="key">🕐</span><span>Day, night, sunrise and sunset in the game follow your real-life clock — race at night and your headlights come on.</span></div>
-        <div><span class="key">⏸</span><span>Pause mid-race to resume, restart the race, or go back to this menu.</span></div>
+        <div><span class="key">🌦️</span><span>Tap MY WEATHER (or build My Streets) and the race copies your real weather: sun, cloud, fog, rain, wind or snow. Rain and snow make the road slippery, fog shortens your view, and strong wind gusts push the car. Location is sent to Open-Meteo for the forecast.</span></div>
+        <div><span class="key">⏸</span><span>PAUSE and RESET CAR sit at the top-left, under the lap times. Pause mid-race to resume, restart the race, or go back to this menu.</span></div>
       </div>
     </details>
   </div>
@@ -151,6 +162,6 @@
 <div id="errBox"></div>
 
 <script src="three.min.js"></script>
-<script src="app.js"></script>
+<script src="app-20261212.js"></script>
 </body>
 </html>
