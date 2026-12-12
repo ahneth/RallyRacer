@@ -1,28 +1,23 @@
 3D Rally Racing
-Version 1.1.0 - released 2026-12-12 18:04 (Hong Kong time)
+Version 1.1.1 - released 2026-12-12 18:19 (Hong Kong time)
 
-WHAT'S NEW IN 1.1.0
-- PAUSE and RESET CAR moved to the top-left corner, under the lap times,
-  so they are no longer hidden behind the GAS pedal in landscape.
-- Steering is now a virtual analog joypad: slide the knob left/right,
-  a little for a gentle turn, all the way for full lock. It springs back
-  to centre when released. Tilt and keyboard steering still work.
-- Real weather: tap MY WEATHER in the menu (or build My Streets) and the
-  race matches your real sky - sunny, cloudy, foggy, raining, windy or
-  snowing, with wet/slippery roads, fog, wind gusts pushing the car,
-  rain/snow particles and thunderstorm lightning. Weather data comes
-  from Open-Meteo; your location is sent there for the forecast.
-- Fixed a start-up runtime error caused by stale cached game code: the
-  script and stylesheet now have dated file names
-  (app-20261212.js / style-20261212.css) so browsers fetch fresh copies,
-  and button wiring no longer crashes if an element is missing.
+WHAT'S NEW IN 1.1.1
+- File names are stable again: app.js and style.css (no dates in the
+  names), so uploading a new package simply overwrites the old files.
+  Only the zip file name carries the version and timestamp.
+- One-time tidy-up: if your server/GitHub still has app-20261212.js or
+  style-20261212.css from version 1.1.0, delete those two dated files.
+  They are no longer used.
+- If an installed app still shows an old version, uninstall it, clear
+  the site data in Chrome, reload the game once, then install again.
 
 HOW TO PUT IT ON YOUR WEB SERVER
 1. Unzip this package.
-2. Upload ALL files into the same folder on your web server (no sub-folders):
+2. Upload ALL files into the same folder on your web server (no sub-folders),
+   overwriting the old copies:
      index.html             - the game page (open this one)
-     style-20261212.css     - the styles
-     app-20261212.js        - the game code
+     style.css              - the styles
+     app.js                 - the game code
      three.min.js           - the 3D engine library
      favicon.ico            - icon for browser tab / bookmark / shortcut
      icon-192.png           - app icon (192x192)
@@ -33,8 +28,6 @@ HOW TO PUT IT ON YOUR WEB SERVER
                               so shortcuts use the rally car icon
      README.txt             - this file
 3. Open index.html in a browser, e.g. https://your-server.example/rally/index.html
-   If you are replacing an older version in the same folder, the old
-   app.js / style.css are no longer used and can be deleted.
 
 THE ICON / MAKING A SHORTCUT
 - The orange rally car icon shows in the browser tab and in bookmarks.

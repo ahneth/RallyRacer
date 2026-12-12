@@ -1,8 +1,14 @@
 (function(){
 "use strict";
 var errBox=document.getElementById('errBox');
-window.onerror=function(m,s,l){ errBox.style.display='block'; errBox.textContent='Error: '+m+' (line '+l+')'; };
-window.addEventListener('unhandledrejection',function(e){ errBox.style.display='block'; errBox.textContent='Error: '+(e.reason&&e.reason.message||e.reason); });
+function showErr(t){ if(errBox){ errBox.style.display='block'; errBox.textContent=t; } }
+window.onerror=function(m,s,l){ showErr('Error: '+m+' (line '+l+')'); };
+window.addEventListener('unhandledrejection',function(e){ showErr('Error: '+(e.reason&&e.reason.message||e.reason)); });
+/* Wire a control only if it exists. A stale cached page/script pair once
+   paired new HTML with old JS that looked for the removed left/right
+   buttons, got null, and died before START RACE was ever wired. */
+function wire(id,ev,fn){ var el=document.getElementById(id); if(el) el.addEventListener(ev,function(e){ return fn.call(el,e); }); return el; }
+function elOr(id){ return document.getElementById(id)||document.createElement('div'); }
 
 /* ================= helpers ================= */
 function clamp(v,a,b){ return v<a?a:(v>b?b:v); }
@@ -95,14 +101,65 @@ var DAY_STOPS=[
   [19.8,0x0a1020,0x16203a,0x33304e,0x141c2c,0xa9c2e8,0.60,0.36,1.01,0.95],
   [24.0,0x050914,0x0c1526,0x182238,0x0e1624,0xa9c2e8,0.55,0.34,1.00,1]
 ];
+/* ================= real weather at the player's location =================
+   Beside the time of day, the race copies the player's actual weather
+   (Open-Meteo, no key needed): sunny, cloudy, foggy, raining, windy or
+   snowing. Location is only asked for when the player taps MY WEATHER
+   or builds My Streets (same permission), or silently when location
+   permission was already granted — never a surprise prompt on load.
+   Weather changes the sky, fog distance, clouds, lamps/headlights,
+   road grip, wind gusts on the car, particles and ambient sound. */
+var weather={kind:'unknown',temp:null,windKmh:0,windDir:0,cloud:null,code:null,
+  lat:null,lon:null,at:0,thunder:false,preview:false};
+var baseFogNear=90, baseFogFar=340;   /* per-track clear-weather fog, set in buildWorld */
+var groundMat=null, roadMat=null, shoulderMat=null;
+var baseFillI=0.5, weatherNoiseGain=null, weatherNoiseFilter=null;
+var WEATHER_INFO={
+  sunny:  {icon:'☀️', name:'Sunny'},
+  cloudy: {icon:'☁️', name:'Cloudy'},
+  foggy:  {icon:'🌫️', name:'Foggy'},
+  raining:{icon:'🌧️', name:'Raining'},
+  windy:  {icon:'💨', name:'Windy'},
+  snowing:{icon:'🌨️', name:'Snowing'}
+};
+function weatherParams(){
+  /* grey: sky desaturation · sun/hemi: light scales · lamp: daytime
+     lamps+headlights · grip: tyre grip scale · clouds: visible count */
+  switch(weather.kind){
+    case 'sunny':   return {grey:0,   sun:1.00,hemi:1.00,expo:1.00,stars:1.00,clouds:3, cloudOp:0.55,cloudGrey:0.00,lamp:0.00,grip:1.00};
+    case 'cloudy':  return {grey:0.58,sun:0.42,hemi:1.06,expo:0.99,stars:0.08,clouds:10,cloudOp:0.96,cloudGrey:0.45,lamp:0.22,grip:1.00};
+    case 'foggy':   return {grey:0.72,sun:0.30,hemi:1.12,expo:0.98,stars:0.00,clouds:6, cloudOp:0.90,cloudGrey:0.55,lamp:0.85,grip:0.96};
+    case 'raining': return {grey:0.78,sun:0.26,hemi:1.03,expo:0.96,stars:0.00,clouds:10,cloudOp:0.98,cloudGrey:0.72,lamp:0.60,grip:0.76};
+    case 'windy':   return {grey:0.18,sun:0.88,hemi:1.00,expo:1.00,stars:0.75,clouds:7, cloudOp:0.80,cloudGrey:0.15,lamp:0.00,grip:1.00};
+    case 'snowing': return {grey:0.62,sun:0.48,hemi:1.14,expo:1.00,stars:0.05,clouds:9, cloudOp:0.95,cloudGrey:0.35,lamp:0.45,grip:0.60};
+    default:        return {grey:0,   sun:1.00,hemi:1.00,expo:1.00,stars:1.00,clouds:10,cloudOp:0.85,cloudGrey:0.00,lamp:0.00,grip:1.00};
+  }
+}
+function classifyWeather(code,cloud,windKmh){
+  /* WMO weather codes from Open-Meteo */
+  if([71,73,75,77,85,86].indexOf(code)>=0) return 'snowing';
+  if([51,53,55,56,57,61,63,65,66,67,80,81,82,95,96,99].indexOf(code)>=0) return 'raining';
+  if(code===45||code===48) return 'foggy';
+  if(windKmh>=34) return 'windy';
+  if(code===3||(cloud!=null&&cloud>=58)) return 'cloudy';
+  if(code===2||(cloud!=null&&cloud>=35)) return windKmh>=26?'windy':'cloudy';
+  return 'sunny';
+}
+function weatherWindVec(){
+  /* wind_direction is where the wind comes FROM (compass degrees);
+     this is where it blows TO, in world axes (north = -z, east = +x) */
+  var toward=(weather.windDir+180)*Math.PI/180;
+  return {x:Math.sin(toward), z:-Math.cos(toward)};
+}
 function applyNightMaterials(){
-  lampMats.forEach(function(m){ m.emissiveIntensity=0.25+nightFactor*2.6; });
-  headMats.forEach(function(m){ m.emissiveIntensity=1.1+nightFactor*2.6; });
-  tailMats.forEach(function(m){ m.emissiveIntensity=1.1+nightFactor*1.6; });
-  shopMats.forEach(function(m){ m.emissiveIntensity=nightFactor*0.6; });
+  var lf=Math.max(nightFactor,weatherParams().lamp);  /* fog/rain/snow light the lamps too */
+  lampMats.forEach(function(m){ m.emissiveIntensity=0.25+lf*2.6; });
+  headMats.forEach(function(m){ m.emissiveIntensity=1.1+lf*2.6; });
+  tailMats.forEach(function(m){ m.emissiveIntensity=1.1+lf*1.6; });
+  shopMats.forEach(function(m){ m.emissiveIntensity=lf*0.6; });
   seaMats.forEach(function(m){ m.color.setHex(0xffffff).lerp(new THREE.Color(0x46586e),nightFactor); });
-  boardMats.forEach(function(m){ m.emissiveIntensity=0.30+nightFactor*0.65; });
-  if(headSpot) headSpot.intensity=nightFactor>0.22?(nightFactor-0.22)*190:0;
+  boardMats.forEach(function(m){ m.emissiveIntensity=0.30+lf*0.65; });
+  if(headSpot) headSpot.intensity=lf>0.22?(lf-0.22)*190:0;
   var wantNight=nightFactor>0.45;
   if(facadeMats.length&&wantNight!==lastFacadeNight){
     lastFacadeNight=wantNight;
@@ -127,6 +184,13 @@ function updateDayNight(){
   function mixN(idx){ return a[idx]+(b[idx]-a[idx])*t; }
   var top=mixC(1), mid=mixC(2), hor=mixC(3), fogC=mixC(4), sunC=mixC(5);
   nightFactor=mixN(9);
+  var wp=weatherParams();
+  if(wp.grey>0){
+    var greyC=new THREE.Color(0x8d99a6).lerp(new THREE.Color(0x272f3e),nightFactor);
+    top.lerp(greyC,wp.grey*0.85); mid.lerp(greyC,wp.grey);
+    hor.lerp(greyC.clone().lerp(new THREE.Color(0xffffff),0.20),wp.grey*0.90);
+    fogC.lerp(greyC,wp.grey*0.95); sunC.lerp(greyC,wp.grey*0.60);
+  }
   /* sky gradient */
   var g=skyCanvas.getContext('2d');
   var gr=g.createLinearGradient(0,0,0,512);
@@ -138,19 +202,29 @@ function updateDayNight(){
   skyTex.needsUpdate=true;
   scene.background=fogC.clone();
   scene.fog.color.copy(fogC);
+  if(weather.kind==='foggy'){ scene.fog.near=7; scene.fog.far=115; }
+  else if(weather.kind==='raining'){ scene.fog.near=baseFogNear*0.45; scene.fog.far=Math.min(baseFogFar,250); }
+  else if(weather.kind==='snowing'){ scene.fog.near=baseFogNear*0.50; scene.fog.far=Math.min(baseFogFar,215); }
+  else if(weather.kind==='cloudy'){ scene.fog.near=baseFogNear*0.80; scene.fog.far=baseFogFar*0.84; }
+  else { scene.fog.near=baseFogNear; scene.fog.far=baseFogFar; }
   sun.color.copy(sunC);
-  sun.intensity=mixN(6);
-  hemi.intensity=mixN(7);
+  sun.intensity=mixN(6)*wp.sun;
+  hemi.intensity=mixN(7)*wp.hemi;
   hemi.color.copy(mid).lerp(new THREE.Color(0xffffff),0.35);
   hemi.groundColor.setHex(0x6d5a3a).lerp(new THREE.Color(0x1c1a24),nightFactor);
-  fill.intensity=0.5*(1-nightFactor*0.72);
+  fill.intensity=0.5*(1-nightFactor*0.72)*(0.55+wp.sun*0.45);
+  baseFillI=fill.intensity;
   fill.color.copy(fogC);
-  renderer.toneMappingExposure=mixN(8);
-  starMat.opacity=nightFactor*0.95;
+  renderer.toneMappingExposure=mixN(8)*wp.expo;
+  starMat.opacity=nightFactor*0.95*wp.stars;
   if(cloudMat){
-    cloudMat.color.setHex(0xffffff).lerp(hor,0.35).lerp(new THREE.Color(0x232b40),nightFactor*0.85);
-    cloudMat.opacity=0.85-nightFactor*0.4;
+    cloudMat.color.setHex(0xffffff).lerp(hor,0.35)
+      .lerp(new THREE.Color(0x59636f),wp.cloudGrey)
+      .lerp(new THREE.Color(0x232b40),nightFactor*0.85);
+    cloudMat.opacity=clamp(wp.cloudOp-nightFactor*0.35,0.15,1);
   }
+  if(typeof clouds!=='undefined'&&clouds)
+    for(var cvi=0;cvi<clouds.length;cvi++) clouds[cvi].visible=cvi<wp.clouds;
   /* sun path: rises in the east ~06:00, sets in the west ~18:00 */
   var elev=Math.sin((hour-6)/12*Math.PI)*0.95;
   var sunDir=new THREE.Vector3(
@@ -159,7 +233,7 @@ function updateDayNight(){
     0.42*Math.cos(elev)).normalize();
   sunDisc.position.copy(sunDir).multiplyScalar(630);
   sunDisc.material.color.copy(sunC).lerp(new THREE.Color(0xffffff),0.35);
-  sunDisc.material.opacity=clamp((sunDir.y+0.06)*6,0,1);
+  sunDisc.material.opacity=clamp((sunDir.y+0.06)*6,0,1)*(1-wp.grey*0.94);
   sunDisc.visible=sunDisc.material.opacity>0.01;
   /* moon takes the opposite shift */
   var mHour=(hour+12)%24;
@@ -169,7 +243,7 @@ function updateDayNight(){
     Math.max(Math.sin(mElev),0.18),
     -0.35*Math.cos(mElev)).normalize();
   moonDisc.position.copy(moonDir).multiplyScalar(630);
-  moonDisc.material.opacity=nightFactor*0.95;
+  moonDisc.material.opacity=nightFactor*0.95*(1-wp.grey*0.90);
   moonDisc.visible=nightFactor>0.08;
   lightDir.copy(sunDir.y>-0.03?sunDir:moonDir);
   applyNightMaterials();
@@ -183,6 +257,7 @@ function updateDayNight(){
     var hh=now.getHours(), mm2=now.getMinutes();
     label.textContent=icon+' '+phase+' where you are ('+(hh<10?'0':'')+hh+':'+(mm2<10?'0':'')+mm2+') — the race light follows your real clock.';
   }
+  if(typeof updateWeatherLabel==='function') updateWeatherLabel();
 }
 updateDayNight();
 setInterval(updateDayNight,20000);
@@ -439,7 +514,7 @@ function buildWorld(){
   var isStreet=(trackMode==='street'&&streetReady);
   ROAD_HALF=isStreet?6.0:7.5;          /* a city carriageway, not a motorway */
   streetSegGrid=null;
-  scene.fog.near=isStreet?175:90; scene.fog.far=isStreet?660:340;
+  baseFogNear=isStreet?175:90; baseFogFar=isStreet?660:340;  /* weather closes this in */
   (function(){
     var c=document.createElement('canvas'); c.width=c.height=256;
     var g=c.getContext('2d');
@@ -459,7 +534,8 @@ function buildWorld(){
     }
     var tex=new THREE.CanvasTexture(c);
     tex.wrapS=tex.wrapT=THREE.RepeatWrapping; tex.repeat.set(60,60); tex.encoding=THREE.sRGBEncoding;
-    var ground=new THREE.Mesh(new THREE.PlaneGeometry(isStreet?980:760,isStreet?980:760),new THREE.MeshStandardMaterial({map:tex,roughness:1,metalness:0}));
+    groundMat=new THREE.MeshStandardMaterial({map:tex,roughness:1,metalness:0});
+    var ground=new THREE.Mesh(new THREE.PlaneGeometry(isStreet?980:760,isStreet?980:760),groundMat);
     ground.rotation.x=-Math.PI/2; ground.position.y=-0.08; ground.receiveShadow=true;
     worldGroup.add(ground);
   })();
@@ -477,9 +553,9 @@ function buildWorld(){
     geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
     geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
     geo.setIndex(idx); geo.computeVertexNormals();
-    var mat=isStreet?new THREE.MeshStandardMaterial({map:asphaltTexture(true),roughness:.95,metalness:0,side:THREE.DoubleSide})
+    roadMat=isStreet?new THREE.MeshStandardMaterial({map:asphaltTexture(true),roughness:.95,metalness:0,side:THREE.DoubleSide})
                     :new THREE.MeshStandardMaterial({map:dirtTexture('#8a6a42',['#77572f','#9c7c50','#6b4e2a','#a8895c']),roughness:1,metalness:0,side:THREE.DoubleSide});
-    var road=new THREE.Mesh(geo,mat); road.receiveShadow=true; worldGroup.add(road);
+    var road=new THREE.Mesh(geo,roadMat); road.receiveShadow=true; worldGroup.add(road);
     var pos2=[],idx2=[];
     for(var j=0;j<=SAMPLES;j++){
       var p2=centerPts[j%SAMPLES], t2=tangents[j%SAMPLES];
@@ -490,7 +566,8 @@ function buildWorld(){
     var geo2=new THREE.BufferGeometry();
     geo2.setAttribute('position',new THREE.Float32BufferAttribute(pos2,3));
     geo2.setIndex(idx2); geo2.computeVertexNormals();
-    var sh=new THREE.Mesh(geo2,new THREE.MeshStandardMaterial({color:isStreet?0xb9b7ae:0x77603c,roughness:1,side:THREE.DoubleSide}));
+    shoulderMat=new THREE.MeshStandardMaterial({color:isStreet?0xb9b7ae:0x77603c,roughness:1,side:THREE.DoubleSide});
+    var sh=new THREE.Mesh(geo2,shoulderMat);
     sh.receiveShadow=true; worldGroup.add(sh);
   })();
   (function(){
@@ -904,6 +981,8 @@ function buildWorld(){
     }
   })();
   worldGroup.add(buildChevronBoards(isStreet));
+  if(typeof applyWeatherSurface==='function') applyWeatherSurface();
+  updateDayNight();   /* fog distance + lamps for this track and weather */
   applyNightMaterials();
   if(typeof updateMinimapBounds==='function') updateMinimapBounds();
   if(typeof placeAtStart==='function' && typeof carState!=='undefined' && carState.pos) placeAtStart();
@@ -925,6 +1004,256 @@ var clouds=[];
     clouds.push(cl); scene.add(cl);
   }
 })();
+
+
+/* ================= weather effects: rain / snow / wind / mist =================
+   One Points cloud per effect, kept in a box around the car and wrapped
+   as it drives, so weather is always falling where you can see it. */
+function wxTexture(draw){
+  var c=document.createElement('canvas'); c.width=c.height=64;
+  draw(c.getContext('2d'));
+  return new THREE.CanvasTexture(c);
+}
+var rainTex=wxTexture(function(g){
+  var gr=g.createLinearGradient(0,2,0,62);
+  gr.addColorStop(0,'rgba(190,215,245,0)'); gr.addColorStop(0.55,'rgba(190,215,245,.85)');
+  gr.addColorStop(1,'rgba(220,238,255,.95)');
+  g.fillStyle=gr; g.fillRect(29,2,5,60);
+});
+var softTex=wxTexture(function(g){
+  var gr=g.createRadialGradient(32,32,2,32,32,30);
+  gr.addColorStop(0,'rgba(255,255,255,.95)'); gr.addColorStop(1,'rgba(255,255,255,0)');
+  g.fillStyle=gr; g.fillRect(0,0,64,64);
+});
+var streakTex=wxTexture(function(g){
+  var gr=g.createLinearGradient(2,0,62,0);
+  gr.addColorStop(0,'rgba(255,255,255,0)'); gr.addColorStop(0.5,'rgba(255,255,255,.8)');
+  gr.addColorStop(1,'rgba(255,255,255,0)');
+  g.fillStyle=gr; g.fillRect(2,29,60,5);
+});
+function makeWeatherPoints(n,size,color,opacity,tex,box,topY){
+  var pos=new Float32Array(n*3), spd=new Float32Array(n);
+  for(var i=0;i<n;i++){
+    pos[i*3]=(Math.random()-0.5)*box*2;
+    pos[i*3+1]=Math.random()*topY;
+    pos[i*3+2]=(Math.random()-0.5)*box*2;
+    spd[i]=0.7+Math.random()*0.6;
+  }
+  var geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.BufferAttribute(pos,3));
+  var pts=new THREE.Points(geo,new THREE.PointsMaterial({size:size,map:tex,color:color,
+    transparent:true,opacity:opacity,depthWrite:false}));
+  pts.frustumCulled=false; pts.visible=false; scene.add(pts);
+  return {pts:pts,pos:pos,spd:spd,n:n,box:box,topY:topY};
+}
+var rainFx=makeWeatherPoints(1500,1.55,0xbcd6f2,0.52,rainTex,52,40);
+var snowFx=makeWeatherPoints(1150,0.52,0xffffff,0.92,softTex,52,38);
+var windFx=makeWeatherPoints(430,1.15,0xdcc9a0,0.55,streakTex,58,15);
+var mistFx=makeWeatherPoints(90,17,0xe6ecf2,0.10,softTex,66,7);
+var lightningT=5, flashT=0;
+function wrapFx(fx,cx,cz){
+  for(var i=0;i<fx.n;i++){
+    var dx=fx.pos[i*3]-cx, dz=fx.pos[i*3+2]-cz;
+    if(dx>fx.box) fx.pos[i*3]-=fx.box*2; else if(dx<-fx.box) fx.pos[i*3]+=fx.box*2;
+    if(dz>fx.box) fx.pos[i*3+2]-=fx.box*2; else if(dz<-fx.box) fx.pos[i*3+2]+=fx.box*2;
+  }
+}
+function updateWeatherFx(dt){
+  var cx=(typeof carState!=='undefined'&&carState.pos)?carState.pos.x:0;
+  var cz=(typeof carState!=='undefined'&&carState.pos)?carState.pos.z:0;
+  var wv=weatherWindVec(), windMs=weather.windKmh/3.6;
+  var t=performance.now()*0.001, i;
+  rainFx.pts.visible=weather.kind==='raining';
+  snowFx.pts.visible=weather.kind==='snowing';
+  mistFx.pts.visible=weather.kind==='foggy';
+  windFx.pts.visible=weather.kind==='windy'||weather.windKmh>=24;
+  if(rainFx.pts.visible){
+    for(i=0;i<rainFx.n;i++){
+      rainFx.pos[i*3+1]-=(27*rainFx.spd[i]+8)*dt;
+      rainFx.pos[i*3]+=wv.x*windMs*1.35*dt;
+      rainFx.pos[i*3+2]+=wv.z*windMs*1.35*dt;
+      if(rainFx.pos[i*3+1]<0){
+        rainFx.pos[i*3+1]=rainFx.topY;
+        rainFx.pos[i*3]=cx+(Math.random()-0.5)*rainFx.box*2;
+        rainFx.pos[i*3+2]=cz+(Math.random()-0.5)*rainFx.box*2;
+      }
+    }
+    wrapFx(rainFx,cx,cz); rainFx.pts.geometry.attributes.position.needsUpdate=true;
+  }
+  if(snowFx.pts.visible){
+    for(i=0;i<snowFx.n;i++){
+      snowFx.pos[i*3+1]-=(2.6*snowFx.spd[i]+1.1)*dt;
+      snowFx.pos[i*3]+=(wv.x*windMs*0.75+Math.sin(t*1.4+i*1.7)*0.85)*dt;
+      snowFx.pos[i*3+2]+=(wv.z*windMs*0.75+Math.cos(t*1.1+i*2.3)*0.85)*dt;
+      if(snowFx.pos[i*3+1]<0){
+        snowFx.pos[i*3+1]=snowFx.topY;
+        snowFx.pos[i*3]=cx+(Math.random()-0.5)*snowFx.box*2;
+        snowFx.pos[i*3+2]=cz+(Math.random()-0.5)*snowFx.box*2;
+      }
+    }
+    wrapFx(snowFx,cx,cz); snowFx.pts.geometry.attributes.position.needsUpdate=true;
+  }
+  if(windFx.pts.visible){
+    var gust=0.65+0.55*Math.sin(t*0.9)+0.35*Math.sin(t*2.7+1.3);
+    var blow=Math.max(windMs,7)*1.9*gust;
+    for(i=0;i<windFx.n;i++){
+      windFx.pos[i*3]+=wv.x*blow*windFx.spd[i]*dt;
+      windFx.pos[i*3+2]+=wv.z*blow*windFx.spd[i]*dt;
+      windFx.pos[i*3+1]+=Math.sin(t*3.1+i*2.9)*1.5*dt;
+      if(windFx.pos[i*3+1]<0.25) windFx.pos[i*3+1]=0.25;
+      if(windFx.pos[i*3+1]>windFx.topY) windFx.pos[i*3+1]=windFx.topY;
+    }
+    wrapFx(windFx,cx,cz); windFx.pts.geometry.attributes.position.needsUpdate=true;
+  }
+  if(mistFx.pts.visible){
+    for(i=0;i<mistFx.n;i++){
+      mistFx.pos[i*3]+=(wv.x*Math.max(windMs,0.7)*0.5+Math.sin(t*0.22+i)*0.35)*dt;
+      mistFx.pos[i*3+2]+=(wv.z*Math.max(windMs,0.7)*0.5+Math.cos(t*0.19+i*1.4)*0.35)*dt;
+    }
+    wrapFx(mistFx,cx,cz); mistFx.pts.geometry.attributes.position.needsUpdate=true;
+  }
+  /* thunderstorm lightning */
+  if(weather.thunder&&weather.kind==='raining'){
+    lightningT-=dt;
+    if(lightningT<=0){ lightningT=3.5+Math.random()*7; flashT=0.16; }
+  }
+  if(flashT>0){
+    flashT-=dt;
+    fill.intensity=baseFillI+2.4;
+    if(flashT<=0) fill.intensity=baseFillI;
+  }
+}
+function applyWeatherSurface(){
+  /* wet roads darken and shine, snow whitens the world */
+  if(!groundMat||!roadMat) return;
+  if(weather.kind==='snowing'){
+    groundMat.color.setHex(0xf2f6fb); roadMat.color.setHex(0xcdd7e2);
+    roadMat.roughness=0.9;
+    if(shoulderMat) shoulderMat.color.setHex(0xe8eef4);
+  } else if(weather.kind==='raining'){
+    groundMat.color.setHex(0x7e8894); roadMat.color.setHex(0x707a87);
+    roadMat.roughness=0.5;
+    if(shoulderMat) shoulderMat.color.setHex(0x8b8d88);
+  } else if(weather.kind==='foggy'){
+    groundMat.color.setHex(0xb9bfc4); roadMat.color.setHex(0xb4babe);
+    roadMat.roughness=0.85;
+    if(shoulderMat) shoulderMat.color.setHex(0xb9b7ae);
+  } else {
+    groundMat.color.setHex(0xffffff); roadMat.color.setHex(0xffffff);
+    roadMat.roughness=0.95;
+    if(shoulderMat) shoulderMat.color.setHex((typeof trackMode!=='undefined'&&trackMode==='street')?0xb9b7ae:0x77603c);
+  }
+}
+function applyWeatherScene(){
+  applyWeatherSurface();
+  if(typeof dust!=='undefined'&&dust)
+    dust.material.color.setHex(weather.kind==='snowing'?0xffffff:
+      weather.kind==='raining'?0x9fb4c4:0xcbb27f);   /* spray / snow plume / dust */
+  updateDayNight();
+}
+function weatherDetail(){
+  var info=WEATHER_INFO[weather.kind]; if(!info) return '';
+  var name=weather.thunder?'Thunderstorm':info.name;
+  var bits=[info.icon+' '+name];
+  if(weather.temp!=null) bits.push(Math.round(weather.temp)+'°C');
+  bits.push('wind '+Math.round(weather.windKmh)+' km/h');
+  if(weather.kind==='raining') bits.push('roads slippery');
+  if(weather.kind==='snowing') bits.push('very slippery');
+  if(weather.kind==='foggy') bits.push('short view, headlights on');
+  if(weather.kind==='windy') bits.push('gusts push the car');
+  return bits.join(' · ');
+}
+var weatherStatusOverride='';
+function updateWeatherLabel(){
+  var label=document.getElementById('weatherLabel');
+  var hud=document.getElementById('hudWeather');
+  if(weather.kind!=='unknown'){
+    var detail=weatherDetail();
+    if(label) label.textContent=detail+(weather.preview?' (preview)':' — your real weather, in the race.');
+    if(hud) hud.textContent=detail;
+  } else {
+    if(label&&weatherStatusOverride) label.textContent=weatherStatusOverride;
+    if(hud) hud.textContent='🌤️ weather —';
+  }
+}
+function setWeatherStatus(s){ weatherStatusOverride=s; updateWeatherLabel(); }
+function fetchWeather(lat,lon){
+  weather.lat=lat; weather.lon=lon;
+  var url='https://api.open-meteo.com/v1/forecast?latitude='+lat.toFixed(4)+
+    '&longitude='+lon.toFixed(4)+
+    '&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,cloud_cover&timezone=auto';
+  return fetch(url).then(function(r){
+    if(!r.ok) throw new Error('weather '+r.status);
+    return r.json();
+  }).then(function(j){
+    var c=j&&j.current;
+    if(!c||c.weather_code==null) throw new Error('weather empty');
+    weather.code=c.weather_code;
+    weather.temp=(c.temperature_2m==null?null:c.temperature_2m);
+    weather.windKmh=c.wind_speed_10m||0;
+    weather.windDir=c.wind_direction_10m||0;
+    weather.cloud=(c.cloud_cover==null?null:c.cloud_cover);
+    weather.thunder=[95,96,99].indexOf(c.weather_code)>=0;
+    weather.kind=classifyWeather(c.weather_code,weather.cloud,weather.windKmh);
+    weather.at=Date.now(); weather.preview=false;
+    weatherStatusOverride='';
+    applyWeatherScene(); updateWeatherLabel();
+    return weather;
+  }).catch(function(){
+    if(weather.kind==='unknown')
+      setWeatherStatus('🌤️ Weather couldn’t load — check your connection and tap MY WEATHER to retry.');
+    return null;
+  });
+}
+function locateWeather(){
+  var btn=document.getElementById('btnWeather');
+  if(!navigator.geolocation){
+    setWeatherStatus('🌤️ No location on this browser — weather stays clear.');
+    return;
+  }
+  if(btn) btn.textContent='⏳ FINDING YOU…';
+  setWeatherStatus('🌤️ Finding you for the weather…');
+  navigator.geolocation.getCurrentPosition(function(pos){
+    fetchWeather(pos.coords.latitude,pos.coords.longitude).then(function(){
+      if(btn) btn.textContent='📍 MY WEATHER';
+    });
+  },function(err){
+    if(btn) btn.textContent='📍 MY WEATHER';
+    setWeatherStatus(err.code===1
+      ? '🌤️ Location denied — allow it, then tap MY WEATHER again.'
+      : '🌤️ Couldn’t find you — tap MY WEATHER to try again.');
+  },{enableHighAccuracy:false,timeout:12000,maximumAge:600000});
+}
+wire('btnWeather','click',function(){ initAudio(); locateWeather(); });
+/* ?weather=raining (or sunny/cloudy/foggy/windy/snowing) previews an effect */
+(function(){
+  var m=/[?&]weather=(sunny|cloudy|foggy|raining|windy|snowing|rain|snow|fog|wind|cloud|sun)\b/
+    .exec(window.location.search||'');
+  if(m){
+    var map={rain:'raining',snow:'snowing',fog:'foggy',wind:'windy',cloud:'cloudy',sun:'sunny'};
+    weather.kind=map[m[1]]||m[1];
+    weather.preview=true; weather.temp=null;
+    weather.windKmh={sunny:8,cloudy:14,foggy:6,raining:24,windy:46,snowing:18}[weather.kind];
+    weather.windDir=80;
+    weather.cloud={sunny:10,cloudy:85,foggy:95,raining:100,windy:30,snowing:90}[weather.kind];
+    applyWeatherScene(); updateWeatherLabel();
+    return;
+  }
+  /* already-granted location permission: fetch silently, no prompt */
+  if(navigator.permissions&&navigator.permissions.query&&navigator.geolocation){
+    navigator.permissions.query({name:'geolocation'}).then(function(st){
+      if(st.state==='granted')
+        navigator.geolocation.getCurrentPosition(function(pos){
+          fetchWeather(pos.coords.latitude,pos.coords.longitude);
+        },function(){},{enableHighAccuracy:false,timeout:12000,maximumAge:600000});
+    }).catch(function(){});
+  }
+})();
+/* keep it current on a long session */
+setInterval(function(){
+  if(weather.lat!=null&&!weather.preview&&Date.now()-weather.at>14*60000)
+    fetchWeather(weather.lat,weather.lon);
+},60000);
 
 /* ================= the car ================= */
 function roundedBox(w,h,d,r,mat){
@@ -1154,7 +1483,7 @@ function buildCar(type){
   applyNightMaterials();
 }
 buildCar('rally');
-document.getElementById('carSeg').addEventListener('click',function(e){
+wire('carSeg','click',function(e){
   var b=e.target.closest('button'); if(!b) return;
   var btns=this.querySelectorAll('button');
   for(var i=0;i<btns.length;i++) btns[i].classList.toggle('sel',btns[i]===b);
@@ -1202,6 +1531,14 @@ function initAudio(){
     skidGain=AC.createGain(); skidGain.gain.value=0;
     skidSrc.connect(bp); bp.connect(skidGain); skidGain.connect(AC.destination);
     skidSrc.start();
+    var wSrc=AC.createBufferSource(); wSrc.buffer=buf; wSrc.loop=true;
+    wSrc.playbackRate.value=0.7;
+    weatherNoiseFilter=AC.createBiquadFilter(); weatherNoiseFilter.type='lowpass';
+    weatherNoiseFilter.frequency.value=600;
+    weatherNoiseGain=AC.createGain(); weatherNoiseGain.gain.value=0;
+    wSrc.connect(weatherNoiseFilter); weatherNoiseFilter.connect(weatherNoiseGain);
+    weatherNoiseGain.connect(AC.destination);
+    wSrc.start();
   }catch(e){ AC=null; }
 }
 function beep(freq,dur,when){
@@ -1215,11 +1552,12 @@ function beep(freq,dur,when){
 }
 
 /* ================= input ================= */
-var input={left:false,right:false,gas:false,brake:false,hand:false};
+var input={left:false,right:false,gas:false,brake:false,hand:false,joy:0};  /* joy: -1 full left .. +1 full right */
 var tilt={enabled:false, value:0, neutral:0, hasNeutral:false, raw:0, gotData:false, source:'', listening:false};
 var steerMode='tilt';
 function bindBtn(id,key){
   var el=document.getElementById(id);
+  if(!el) return;
   function on(e){ e.preventDefault(); input[key]=true; el.classList.add('on'); initAudio(); }
   function off(e){ e.preventDefault(); input[key]=false; el.classList.remove('on'); }
   el.addEventListener('pointerdown',on);
@@ -1228,8 +1566,58 @@ function bindBtn(id,key){
   el.addEventListener('pointercancel',off);
   el.addEventListener('contextmenu',function(e){e.preventDefault();});
 }
-bindBtn('btnLeft','left'); bindBtn('btnRight','right');
 bindBtn('btnGas','gas'); bindBtn('btnBrake','brake');
+/* Virtual analog joypad: slide the knob left/right to steer. How far
+   you slide is how much lock you get; let go and it springs to centre.
+   Pointer capture + pointerId tracking, so the other thumb can hold
+   GAS/BRAKE at the same time. */
+(function(){
+  var pad=document.getElementById('joypad');
+  var knob=document.getElementById('joyKnob');
+  var fill=document.getElementById('joyFill');
+  if(!pad||!knob||!fill) return;
+  var activeId=null;
+  function travel(){ return Math.max(pad.clientWidth/2-42,30); }
+  function render(v,animate){
+    knob.style.transition=animate?'transform .16s ease-out':'none';
+    knob.style.transform='translateX('+(v*travel())+'px)';
+    fill.style.left=(v<0?(50+v*50):50)+'%';
+    fill.style.width=(Math.abs(v)*50)+'%';
+    pad.setAttribute('aria-valuenow',String(Math.round(v*100)));
+  }
+  function setFromEvent(e){
+    var r=pad.getBoundingClientRect();
+    var dx=e.clientX-(r.left+r.width/2);
+    var v=clamp(dx/travel(),-1,1);
+    if(Math.abs(v)<0.06) v=0;                    /* centre deadzone */
+    else v=(v>0?1:-1)*Math.pow(Math.abs(v),0.85); /* gentle near centre, full lock at the edge */
+    input.joy=v;
+    render(v,false);
+  }
+  function release(e){
+    if(activeId===null||(e&&e.pointerId!==activeId)) return;
+    activeId=null; input.joy=0;
+    pad.classList.remove('on');
+    render(0,true);
+  }
+  pad.addEventListener('pointerdown',function(e){
+    e.preventDefault(); initAudio();
+    activeId=e.pointerId;
+    try{ pad.setPointerCapture(e.pointerId); }catch(err){}
+    pad.classList.add('on');
+    setFromEvent(e);
+  });
+  pad.addEventListener('pointermove',function(e){
+    if(e.pointerId!==activeId) return;
+    e.preventDefault();
+    setFromEvent(e);
+  });
+  pad.addEventListener('pointerup',release);
+  pad.addEventListener('pointercancel',release);
+  pad.addEventListener('lostpointercapture',release);
+  pad.addEventListener('contextmenu',function(e){ e.preventDefault(); });
+  render(0,false);
+})();
 window.addEventListener('keydown',function(e){
   if(e.repeat) return;
   var k=e.key.toLowerCase();
@@ -1256,8 +1644,8 @@ function screenAngle(){
   if(typeof window.orientation==='number') return window.orientation;
   return 0;
 }
-var tiltStateEl=document.getElementById('tiltState');
-var tiltBtn=document.getElementById('btnTilt');
+var tiltStateEl=elOr('tiltState');
+var tiltBtn=elOr('btnTilt');
 var tiltWatchTimer=null;
 function wrapDeg(d){ while(d>180)d-=360; while(d<-180)d+=360; return d; }
 var lastScreenAngle=screenAngle();
@@ -1359,7 +1747,7 @@ function tiltBlockedMessage(permDenied){
   else bits.push('your site setting is already Allow, but no tilt data is reaching the game — this view is blocking the sensor');
   if(!window.isSecureContext) bits.push('this copy is not on a secure https address, which browsers require for tilt sensors');
   else if(window.location&&window.location.protocol==='content:') bits.push('this copy was opened as a content:// file, which browsers treat as untrusted for tilt sensors');
-  return 'Tilt: still blocked — '+bits.join('; ')+'. Fix: open the game’s shared link directly in Chrome (not inside another app or from a downloaded file), then tap “Try Tilt Again”. Touch steering keeps working either way.';
+  return 'Tilt: still blocked — '+bits.join('; ')+'. Fix: open the game’s shared link directly in Chrome (not inside another app or from a downloaded file), then tap “Try Tilt Again”. Joypad steering keeps working either way.';
 }
 function enableTilt(){
   /* Must run synchronously inside the tap for iOS permission prompts. */
@@ -1396,11 +1784,11 @@ function enableTilt(){
   if(permPromises.length) Promise.all(permPromises).then(armWatchdog);
   else armWatchdog();
   if(typeof DeviceOrientationEvent==='undefined'&&typeof DeviceMotionEvent==='undefined'&&typeof Accelerometer==='undefined'){
-    tiltStateEl.textContent='Tilt: this browser exposes no tilt sensor API — touch steering it is.';
+    tiltStateEl.textContent='Tilt: this browser exposes no tilt sensor API — joypad steering it is.';
   }
 }
-document.getElementById('btnTilt').addEventListener('click',function(){ initAudio(); enableTilt(); });
-document.getElementById('steerModeSeg').addEventListener('click',function(e){
+wire('btnTilt','click',function(){ initAudio(); enableTilt(); });
+wire('steerModeSeg','click',function(e){
   var b=e.target.closest('button'); if(!b) return;
   steerMode=b.getAttribute('data-mode');
   var btns=this.querySelectorAll('button');
@@ -1409,12 +1797,12 @@ document.getElementById('steerModeSeg').addEventListener('click',function(e){
 });
 
 /* ================= street-map track (geolocation + OpenStreetMap) ================= */
-var locStatusEl=document.getElementById('locStatus');
-var locNameEl=document.getElementById('locName');
-var locPanelEl=document.getElementById('locPanel');
+var locStatusEl=elOr('locStatus');
+var locNameEl=elOr('locName');
+var locPanelEl=elOr('locPanel');
 var streetBuilding=false;
 function setLocStatus(s){ if(locStatusEl) locStatusEl.textContent=s; }
-document.getElementById('trackModeSeg').addEventListener('click',function(e){
+wire('trackModeSeg','click',function(e){
   var b=e.target.closest('button'); if(!b) return;
   var mode=b.getAttribute('data-mode');
   var btns=this.querySelectorAll('button');
@@ -2453,6 +2841,7 @@ function buildStreetTrack(){
   setMapLoading(true);
   navigator.geolocation.getCurrentPosition(function(pos){
     var lat=pos.coords.latitude, lon=pos.coords.longitude;
+    fetchWeather(lat,lon);   /* same location, real weather in the race too */
     setLocStatus('Loading your map…');
     /* place name (best effort, kept short) */
     fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat='+lat+'&lon='+lon)
@@ -2998,7 +3387,7 @@ function finishStreetBuild(data,lat0,lon0,btn){
       : 'That area didn’t work — try again.');
   }
 }
-document.getElementById('btnLocate').addEventListener('click',function(){ initAudio(); buildStreetTrack(); });
+wire('btnLocate','click',function(){ initAudio(); buildStreetTrack(); });
 
 /* ================= race state ================= */
 var TOTAL_LAPS=3;
@@ -3040,7 +3429,7 @@ function snapCamera(){
 }
 placeAtStart();
 
-var bigMsg=document.getElementById('bigMsg'), subMsg=document.getElementById('subMsg');
+var bigMsg=elOr('bigMsg'), subMsg=elOr('subMsg');
 var msgTimer=null;
 function showMsg(big,sub,hold){
   bigMsg.textContent=big||''; subMsg.textContent=sub||'';
@@ -3058,11 +3447,13 @@ function startRace(){
   }
   if(steerMode==='tilt'&&!tilt.gotData) enableTilt();
   else if(steerMode==='tilt') resetTiltNeutral(); /* centre = how the phone is held as the race starts */
+  if(weather.lat!=null&&!weather.preview&&Date.now()-weather.at>10*60000)
+    fetchWeather(weather.lat,weather.lon);
   updateDayNight();
   document.getElementById('startOverlay').style.display='none';
   document.getElementById('finishOverlay').style.display='none';
   document.getElementById('pauseOverlay').style.display='none';
-  document.getElementById('btnPause').textContent='PAUSE';
+  document.getElementById('btnPause').textContent='⏸ PAUSE';
   document.getElementById('hud').style.display='block';
   lap=1; lastLapT=null; bestLapT=null; score=0; driftChain=0; raceClock=0;
   placeAtStart();
@@ -3077,22 +3468,22 @@ function updateLapPips(){
     pips[i].className= i<lap-1?'done':(i===lap-1?'now':'');
   }
 }
-document.getElementById('btnStart').addEventListener('click',startRace);
-document.getElementById('btnAgain').addEventListener('click',startRace);
-document.getElementById('btnResetCar').addEventListener('click',function(){ resetCarToTrack(); });
+wire('btnStart','click',startRace);
+wire('btnAgain','click',startRace);
+wire('btnResetCar','click',function(){ resetCarToTrack(); });
 var pausedFrom=null;
 function setPaused(on){
   var btn=document.getElementById('btnPause');
   if(on&&(state==='race'||state==='count')){
     pausedFrom=state; state='paused';
     document.getElementById('pauseOverlay').style.display='flex';
-    btn.textContent='RESUME';
+    btn.textContent='▶ RESUME';
     if(engGain) engGain.gain.value=0;
     if(skidGain) skidGain.gain.value=0;
   } else if(!on&&state==='paused'){
     state=pausedFrom||'race'; pausedFrom=null;
     document.getElementById('pauseOverlay').style.display='none';
-    btn.textContent='PAUSE';
+    btn.textContent='⏸ PAUSE';
   }
 }
 function goToMenu(){
@@ -3101,20 +3492,20 @@ function goToMenu(){
   document.getElementById('finishOverlay').style.display='none';
   document.getElementById('hud').style.display='none';
   document.getElementById('startOverlay').style.display='flex';
-  document.getElementById('btnPause').textContent='PAUSE';
+  document.getElementById('btnPause').textContent='⏸ PAUSE';
   showMsg('','',1);
   if(engGain) engGain.gain.value=0;
   if(skidGain) skidGain.gain.value=0;
   placeAtStart();
   updateDayNight();
 }
-document.getElementById('btnPause').addEventListener('click',function(){
+wire('btnPause','click',function(){
   setPaused(state!=='paused');
 });
-document.getElementById('btnResume').addEventListener('click',function(){ setPaused(false); });
-document.getElementById('btnRestart').addEventListener('click',function(){ startRace(); });
-document.getElementById('btnMenu').addEventListener('click',function(){ goToMenu(); });
-document.getElementById('btnFinishMenu').addEventListener('click',function(){ goToMenu(); });
+wire('btnResume','click',function(){ setPaused(false); });
+wire('btnRestart','click',function(){ startRace(); });
+wire('btnMenu','click',function(){ goToMenu(); });
+wire('btnFinishMenu','click',function(){ goToMenu(); });
 function finishRace(){
   state='done';
   document.getElementById('finTotal').textContent=fmt(raceClock);
@@ -3128,7 +3519,8 @@ function finishRace(){
 }
 
 /* ================= minimap ================= */
-var mm=document.getElementById('minimap').getContext('2d');
+var mmEl=document.getElementById('minimap');
+var mm=mmEl?mmEl.getContext('2d'):null;
 var mmBounds={minX:1e9,maxX:-1e9,minZ:1e9,maxZ:-1e9};
 function updateMinimapBounds(){
   mmBounds={minX:1e9,maxX:-1e9,minZ:1e9,maxZ:-1e9};
@@ -3139,6 +3531,7 @@ function updateMinimapBounds(){
 }
 updateMinimapBounds();
 function drawMinimap(){
+  if(!mm) return;
   var W=236,H=236,pad=18;
   var sx=(W-pad*2)/(mmBounds.maxX-mmBounds.minX), sz=(H-pad*2)/(mmBounds.maxZ-mmBounds.minZ), s=Math.min(sx,sz);
   function X(x){ return pad+(x-mmBounds.minX)*s; }
@@ -3251,9 +3644,9 @@ function enforceInvisibleWall(){
 var clock=new THREE.Clock();
 var camPos=camera.position.clone();
 var steerSmooth=0, wheelSpin=0, fovCur=64, menuAngle=2.6;
-var lapTimeEl=document.getElementById('lapTime'), lastLapEl=document.getElementById('lastLap'), bestLapEl=document.getElementById('bestLap');
-var speedNum=document.getElementById('speedNum'), speedFill=document.getElementById('speedFill'), driftTag=document.getElementById('driftTag'), driftScoreEl=document.getElementById('driftScore');
-var tiltDot=document.getElementById('tiltDot'), tiltLab=document.getElementById('tiltLab');
+var lapTimeEl=elOr('lapTime'), lastLapEl=elOr('lastLap'), bestLapEl=elOr('bestLap');
+var speedNum=elOr('speedNum'), speedFill=elOr('speedFill'), driftTag=elOr('driftTag'), driftScoreEl=elOr('driftScore');
+var tiltDot=elOr('tiltDot'), tiltLab=elOr('tiltLab');
 var hudTick=0;
 
 function step(dt){
@@ -3261,6 +3654,7 @@ function step(dt){
   var steerTarget=0;
   if(input.left) steerTarget+=1;   /* note: heading math below uses + = left turn of the nose */
   if(input.right) steerTarget-=1;
+  steerTarget+=-input.joy;         /* joypad: slide right = steer right */
   if(steerMode==='tilt'&&tilt.enabled) steerTarget+=-tilt.value;
   steerTarget=clamp(steerTarget,-1,1);
   steerSmooth=lerp(steerSmooth,steerTarget,1-Math.pow(0.0001,dt));
@@ -3291,12 +3685,20 @@ function step(dt){
     var steerAuthority=clamp(spd/7,0,1)* (1/(1+spd*0.012));
     var yawRate=steerSmooth*1.55*steerAuthority*(carState.speed<0?-1:1);
     carState.heading+=yawRate*dt;
-    var grip=input.hand?2.2:(onRoad?5.2:3.4);
+    var grip=(input.hand?2.2:(onRoad?5.2:3.4))*weatherParams().grip;  /* rain/snow = slippery */
     carState.velAngle=angLerp(carState.velAngle,carState.heading,clamp(grip*dt,0,1));
     var slipA=carState.heading-carState.velAngle;
     while(slipA>Math.PI)slipA-=Math.PI*2; while(slipA<-Math.PI)slipA+=Math.PI*2;
     carState.slip=slipA;
     var vx=Math.sin(carState.velAngle)*carState.speed, vz=Math.cos(carState.velAngle)*carState.speed;
+    if(weather.windKmh>=26&&state==='race'){
+      /* strong gusts shove the car sideways — steer into them */
+      var gustT=performance.now()*0.001;
+      var gust=clamp((weather.windKmh-22)/18,0,1.6)*
+        (0.45+0.4*Math.sin(gustT*0.9)+0.3*Math.sin(gustT*2.7+1.3));
+      var wv2=weatherWindVec();
+      vx+=wv2.x*Math.max(gust,0); vz+=wv2.z*Math.max(gust,0);
+    }
     carState.pos.x+=vx*dt; carState.pos.z+=vz*dt;
     carState.pos.x=clamp(carState.pos.x,-440,440);
     carState.pos.z=clamp(carState.pos.z,-440,440);
@@ -3406,8 +3808,17 @@ function step(dt){
   fovCur=lerp(fovCur,targetFov,0.06);
   if(Math.abs(fovCur-camera.fov)>0.05){ camera.fov=fovCur; camera.updateProjectionMatrix(); }
 
-  /* clouds drift */
-  for(var ci=0;ci<clouds.length;ci++){ clouds[ci].position.x+=dt*1.1; if(clouds[ci].position.x>380) clouds[ci].position.x=-380; }
+  /* clouds drift on the real wind */
+  var cloudWv=weatherWindVec(), cloudSpd=1.1+weather.windKmh*0.10;
+  for(var ci=0;ci<clouds.length;ci++){
+    clouds[ci].position.x+=cloudWv.x*cloudSpd*dt;
+    clouds[ci].position.z+=cloudWv.z*cloudSpd*dt;
+    if(clouds[ci].position.x>400) clouds[ci].position.x=-400;
+    if(clouds[ci].position.x<-400) clouds[ci].position.x=400;
+    if(clouds[ci].position.z>400) clouds[ci].position.z=-400;
+    if(clouds[ci].position.z<-400) clouds[ci].position.z=400;
+  }
+  updateWeatherFx(dt);
   if(seaTex){ var wt=performance.now()*0.001; seaTex.offset.set((wt*0.010)%1,(wt*0.006)%1); }
 
   /* --- audio --- */
@@ -3417,6 +3828,19 @@ function step(dt){
     engOsc.frequency.value=freq; engOsc2.frequency.value=freq*0.5+2;
     engGain.gain.value=(state==='paused'||state==='done')?0:(0.028+rpm*0.05);
     skidGain.gain.value=carState.drifting&&spdA>9?0.05:0;
+    if(weatherNoiseGain){
+      var wTarget=0, wFreq=600;
+      if(weather.kind==='raining'){ wTarget=0.038; wFreq=950; }
+      else if(weather.kind==='windy'||weather.windKmh>=30){
+        wTarget=0.016+0.014*Math.max(Math.sin(performance.now()*0.0009),0);
+        wFreq=420+weather.windKmh*7;
+      }
+      else if(weather.kind==='snowing'){ wTarget=0.007; wFreq=500; }
+      else if(weather.kind==='foggy'){ wTarget=0.004; wFreq=380; }
+      if(state==='paused'||state==='done') wTarget*=0.35;
+      weatherNoiseGain.gain.value+=(wTarget-weatherNoiseGain.gain.value)*0.06;
+      weatherNoiseFilter.frequency.value=wFreq;
+    }
   }
 
   /* --- countdown --- */
@@ -3441,7 +3865,7 @@ function step(dt){
     if(driftChain>0.4) driftScoreEl.textContent='SCORE '+Math.round(score).toLocaleString()+'  ·  DRIFT x'+(1+Math.floor(driftChain)).toString();
     else driftScoreEl.textContent='SCORE '+Math.round(score).toLocaleString();
     tiltDot.style.left=(50-steerSmooth*42)+'%';
-    tiltLab.textContent=tilt.enabled&&steerMode==='tilt'?'Steering — tilt':(steerMode==='tilt'?'Steering — enable tilt or use buttons':'Steering — touch / keys');
+    tiltLab.textContent=tilt.enabled&&steerMode==='tilt'?'Steering — tilt + joypad':(steerMode==='tilt'?'Steering — joypad':'Steering — joypad / keys');
     if(state==='race'&&wrongWayT>0.7) showMsg('','WRONG WAY!',400);
     drawMinimap();
   }

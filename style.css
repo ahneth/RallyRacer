@@ -20,6 +20,7 @@
   #lapPips span{width:26px;height:5px;border-radius:3px;background:rgba(255,255,255,.22);}
   #lapPips span.done{background:var(--accent);}
   #lapPips span.now{background:var(--accent2);}
+  #hudWeather{margin-top:5px;font-size:11px;font-weight:700;opacity:.92;white-space:nowrap;}
 
   #rightTop{position:absolute;top:calc(8px + env(safe-area-inset-top,0px));right:calc(10px + env(safe-area-inset-right,0px));display:flex;flex-direction:column;align-items:flex-end;gap:8px;}
   #minimap{width:118px;height:118px;border-radius:10px;}
@@ -55,8 +56,20 @@
   #btnBrake{background:rgba(110,26,20,.55);}
   #btnBrake:active,#btnBrake.on{background:#d43a2a;}
   .arrow{font-size:30px;line-height:1;}
-  #topBtns{position:absolute;top:calc(140px + env(safe-area-inset-top,0px));right:calc(10px + env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:8px;pointer-events:auto;}
-  .miniBtn{min-width:52px;min-height:40px;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font-size:11px;font-weight:800;letter-spacing:.1em;cursor:pointer;}
+  #joypad{position:relative;width:196px;height:86px;border-radius:43px;border:1px solid var(--line);background:rgba(10,12,18,.55);backdrop-filter:blur(4px);touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer;outline:none;}
+  #joypad:focus-visible{border-color:var(--accent2);}
+  .joyTrack{position:absolute;left:30px;right:30px;top:50%;height:10px;transform:translateY(-50%);border-radius:5px;background:rgba(255,255,255,.16);overflow:hidden;}
+  .joyFill{position:absolute;top:0;bottom:0;left:50%;width:0;background:var(--accent2);border-radius:5px;}
+  .joyCentre{position:absolute;left:50%;top:-3px;width:2px;height:16px;background:rgba(255,255,255,.65);transform:translateX(-50%);}
+  .joyArrow{position:absolute;top:50%;transform:translateY(-50%);font-size:17px;color:rgba(255,255,255,.75);pointer-events:none;}
+  .joyL{left:11px;} .joyR{right:11px;}
+  #joyKnob{position:absolute;left:50%;top:50%;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;border:1px solid rgba(255,255,255,.35);background:radial-gradient(circle at 35% 30%,#4a5264,#171b24 72%);box-shadow:0 6px 16px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.25);display:flex;align-items:center;justify-content:center;pointer-events:none;will-change:transform;}
+  #joypad.on #joyKnob{background:radial-gradient(circle at 35% 30%,#ff9a5c,#c93c08 75%);border-color:#ffb08a;}
+  .joyGrip{width:26px;height:26px;border-radius:50%;border:3px solid rgba(255,255,255,.55);border-top-color:transparent;border-bottom-color:transparent;}
+  .joyLab{position:absolute;left:0;right:0;bottom:5px;text-align:center;font-size:8.5px;font-weight:800;letter-spacing:.22em;color:rgba(255,255,255,.55);pointer-events:none;}
+  #topBtns{position:absolute;top:calc(126px + env(safe-area-inset-top,0px));left:calc(10px + env(safe-area-inset-left,0px));display:flex;gap:8px;pointer-events:auto;z-index:7;}
+  .miniBtn{min-height:44px;padding:9px 13px;border-radius:10px;border:1px solid var(--line);background:rgba(12,14,20,.78);color:var(--ink);font-size:12px;font-weight:800;letter-spacing:.08em;cursor:pointer;backdrop-filter:blur(6px);}
+  .miniBtn:active{background:var(--accent);}
 
   /* ---------- Overlays ---------- */
   .overlay{position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:14px;background:radial-gradient(ellipse at 50% 120%,rgba(255,90,31,.25),transparent 60%),linear-gradient(180deg,rgba(5,8,14,.25),rgba(5,8,14,.72));}
@@ -81,7 +94,8 @@
   .finStats .st .n{font-size:26px;font-weight:900;font-variant-numeric:tabular-nums;}
   .finStats .st .l{font-size:10px;letter-spacing:.14em;text-transform:uppercase;opacity:.7;}
   #rotateHint{position:fixed;top:calc(8px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);z-index:15;display:none;padding:8px 16px;border-radius:999px;background:rgba(10,12,18,.8);border:1px solid var(--line);font-size:13px;font-weight:700;}
-  @media (orientation:portrait){ #rotateHint{display:block;} #minimap{width:92px;height:92px;} #speedNum{font-size:32px;} .tbtn{width:64px;height:64px;} #btnGas{width:78px;height:78px;} }
+  @media (orientation:portrait){ #rotateHint{display:block;} #minimap{width:92px;height:92px;} #speedNum{font-size:32px;} .tbtn{width:64px;height:64px;} #btnGas{width:78px;height:78px;} #joypad{width:172px;height:80px;} #joyKnob{width:58px;height:58px;margin:-29px 0 0 -29px;} #tiltBox{bottom:calc(112px + max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px)));} }
+  @media (orientation:landscape) and (max-height:500px){ #minimap{width:84px;height:84px;} #speedNum{font-size:29px;} #speedo{padding:4px 10px 6px;} #tiltBox{width:150px;} #timing{min-width:132px;padding:6px 10px;} #topBtns{top:calc(118px + env(safe-area-inset-top,0px));} }
   .locPanel{margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.06);}
   .locPanel p{margin:6px 0 0;font-size:13px;}
   #locStatus{font-size:14px;font-weight:700;line-height:1.4;min-height:20px;margin-top:10px;}
@@ -100,6 +114,10 @@
   .carSeg{flex:1;flex-wrap:wrap;}
   .carSeg button{flex:1 1 30%;}
   #dayNightLabel{font-size:12.5px;opacity:.85;margin-top:8px;}
+  #weatherRow{display:flex;gap:10px;align-items:center;margin-top:8px;}
+  #weatherLabel{flex:1;font-size:12.5px;line-height:1.45;opacity:.95;}
+  #btnWeather{flex:0 0 auto;min-height:40px;padding:8px 13px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.10);color:var(--ink);font-size:12px;font-weight:800;letter-spacing:.05em;cursor:pointer;}
+  #btnWeather:active{background:var(--accent);}
   .pauseCard{max-width:380px;text-align:center;}
   .pauseCard .btnRow{flex-direction:column;}
   .pauseCard .bigBtn,.pauseCard .ghostBtn{flex:none;width:100%;}
