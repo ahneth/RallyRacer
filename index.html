@@ -8,19 +8,24 @@
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
 <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
-<link rel="manifest" href="manifest.webmanifest" />
+<link rel="manifest" href="manifest.webmanifest?v=1.2.0" />
 <meta name="theme-color" content="#0b0e14" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="Dirt Rally" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <title>3D Rally Racing</title>
-<link rel="stylesheet" href="style.css" />
+<!-- ?v= is the release version: it forces a fresh stylesheet/script when a
+     new index.html lands, so new HTML can never pair with stale cached code.
+     Keep in step with APP_VERSION in app.js and VERSION in sw.js. -->
+<link rel="stylesheet" href="style.css?v=1.2.0" />
 </head>
 <body class="noselect">
 <div id="game"></div>
 
 <div id="rotateHint">📱 Rotate your phone sideways for the full rally view</div>
+
+<button id="updateBanner" type="button" style="display:none">🔄 New version ready — tap to update</button>
 
 <div id="hud" style="display:none">
   <div id="timing" class="plate">
@@ -116,6 +121,7 @@
       <button class="ghostBtn" id="btnTilt">ENABLE TILT STEERING</button>
     </div>
     <div id="tiltState">Tilt: not enabled yet — tap “Enable Tilt Steering”, or just use the joypad.</div>
+    <div id="versionLine">Version 1.2.0</div>
     <details>
       <summary>How to play</summary>
       <div class="howto">
@@ -127,6 +133,7 @@
         <div><span class="key">🕐</span><span>Day, night, sunrise and sunset in the game follow your real-life clock — race at night and your headlights come on.</span></div>
         <div><span class="key">🌦️</span><span>Tap MY WEATHER (or build My Streets) and the race copies your real weather: sun, cloud, fog, rain, wind or snow. Rain and snow make the road slippery, fog shortens your view, and strong wind gusts push the car. Location is sent to Open-Meteo for the forecast.</span></div>
         <div><span class="key">⏸</span><span>PAUSE and RESET CAR sit at the top-left, under the lap times. Pause mid-race to resume, restart the race, or go back to this menu.</span></div>
+        <div><span class="key">🔄</span><span>The game updates itself: every launch it checks the server for a newer version and loads it automatically (mid-race it waits and shows a tap-to-update banner instead). The version number above the How to play box tells you which one you are running. It also keeps a copy on the device, so it still opens offline.</span></div>
       </div>
     </details>
   </div>
@@ -162,6 +169,6 @@
 <div id="errBox"></div>
 
 <script src="three.min.js"></script>
-<script src="app.js"></script>
+<script src="app.js?v=1.2.0"></script>
 </body>
 </html>

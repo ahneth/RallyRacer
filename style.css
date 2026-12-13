@@ -122,3 +122,6 @@
   .pauseCard .btnRow{flex-direction:column;}
   .pauseCard .bigBtn,.pauseCard .ghostBtn{flex:none;width:100%;}
   #errBox{position:fixed;left:8px;right:8px;bottom:8px;z-index:99;display:none;background:#5c0f0f;color:#ffd9d9;padding:10px 12px;border-radius:8px;font-size:12.5px;white-space:pre-wrap;}
+  #versionLine{font-size:11px;margin-top:8px;opacity:.55;letter-spacing:.04em;}
+  #updateBanner{position:fixed;top:calc(10px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);z-index:98;min-height:44px;padding:10px 18px;border-radius:999px;border:1px solid var(--line);background:var(--accent);color:#fff;font-family:inherit;font-size:14px;font-weight:800;letter-spacing:.02em;cursor:pointer;box-shadow:0 10px 30px rgba(0,0,0,.5);white-space:nowrap;}
+  #updateBanner:active{filter:brightness(1.15);}

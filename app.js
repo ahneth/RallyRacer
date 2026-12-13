@@ -3890,4 +3890,68 @@ window.addEventListener('resize',function(){
 });
 /* first tap anywhere wakes audio (mobile) */
 window.addEventListener('pointerdown',function(){ initAudio(); },{once:false});
+
+/* ================= auto-update =================
+   The installed app (Chrome "Install app" / home-screen shortcut) used to
+   keep serving a cached old index.html, so uploads to GitHub never showed
+   up in it. sw.js fixes that: network-first for every game file, cache
+   only as an offline fallback, so a new upload is picked up on the next
+   launch. Here we register it, check for a newer worker on launch and
+   whenever the app comes back to the foreground, and apply an update by
+   reloading — straight away from the menu/finish screen, but never
+   mid-race (then a tap-to-update banner shows instead).
+   Bump APP_VERSION, VERSION in sw.js, and the ?v= tags + version line in
+   index.html together every release. */
+var APP_VERSION='1.2.0';
+(function(){
+  var vLine=document.getElementById('versionLine');
+  if(vLine) vLine.textContent='Version '+APP_VERSION;
+  try{
+    if(!('serviceWorker' in navigator)) return;
+    if(location.protocol!=='http:'&&location.protocol!=='https:') return;
+    /* The worker must sit next to index.html to control the game (flat
+       package layout). In the Muse preview the files live under assets/,
+       where a worker's scope cannot cover index.html, so skip there —
+       detected from the stylesheet path instead of probing with a request
+       that would 404. */
+    var css=document.querySelector('link[rel="stylesheet"]');
+    var href=css?(css.getAttribute('href')||''):'';
+    if(href.indexOf('assets/')===0) return;
+    var banner=document.getElementById('updateBanner');
+    var reloading=false, updateReady=false;
+    function applyUpdate(){
+      if(reloading) return;
+      reloading=true;
+      location.reload();
+    }
+    function onUpdateReady(){
+      updateReady=true;
+      if(state==='menu'||state==='done') applyUpdate();
+      else if(banner) banner.style.display='block';
+    }
+    if(banner) banner.addEventListener('click',applyUpdate);
+    navigator.serviceWorker.addEventListener('controllerchange',function(){
+      /* Fires on first install too (clients.claim) — only reload when an
+         actual update was waiting, never on first install. */
+      if(updateReady) applyUpdate();
+    });
+    navigator.serviceWorker.register('sw.js').then(function(reg){
+      function check(){ if(reg.update) reg.update().catch(function(){}); }
+      check();
+      document.addEventListener('visibilitychange',function(){
+        if(document.visibilityState==='visible') check();
+      });
+      reg.addEventListener('updatefound',function(){
+        var nw=reg.installing;
+        if(!nw) return;
+        nw.addEventListener('statechange',function(){
+          /* 'installed' + an existing controller = a newer version is
+             ready (no controller means this is the first install). */
+          if(nw.state==='installed'&&navigator.serviceWorker.controller) onUpdateReady();
+        });
+      });
+      if(reg.waiting&&navigator.serviceWorker.controller) onUpdateReady();
+    }).catch(function(){ /* no worker (offline first run, old browser): game still runs */ });
+  }catch(e){ /* updating must never break the game */ }
+})();
 })();
